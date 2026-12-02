@@ -15,6 +15,7 @@
  */
 import { getTrackPlayer } from 'react-native-queue-player';
 
+import { APP_USER_AGENT } from '../constants/userAgent';
 import { errMessage } from '../utils/errorMessage';
 import { installHeadlessMediaService } from './headlessMediaService';
 import { installNowPlayingWidgetService } from './nowPlayingWidgetService';
@@ -29,7 +30,7 @@ import { ensureNowPlayingPlaceholderUri } from './nowPlayingPlaceholder';
 void getTrackPlayer()
   .configure({
     audioContentType: 'music',
-    userAgent: 'substreamer8',
+    userAgent: APP_USER_AGENT,
     // Standard music-player skip-back: restart the current track if past the
     // fixed ~3s threshold, else go to the previous track. Restores the
     // pre-RNQP-migration fork behaviour; with this, Previous never greys out

@@ -91,7 +91,7 @@ describe('existsAsync', () => {
 });
 
 describe('downloadFileAsyncWithProgress', () => {
-  it('passes url, destinationUri, and downloadId to native', async () => {
+  it('passes url, destinationUri, downloadId and headers to native', async () => {
     const expected = { uri: 'file:///dest/song.mp3', bytes: 5000 };
     mockModule.downloadFileAsyncWithProgress.mockResolvedValue(expected);
 
@@ -99,12 +99,14 @@ describe('downloadFileAsyncWithProgress', () => {
       'https://server.com/song.mp3',
       'file:///dest/song.mp3',
       'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
     );
 
     expect(mockModule.downloadFileAsyncWithProgress).toHaveBeenCalledWith(
       'https://server.com/song.mp3',
       'file:///dest/song.mp3',
       'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
     );
     expect(result).toEqual(expected);
   });
@@ -113,7 +115,7 @@ describe('downloadFileAsyncWithProgress', () => {
     mockModule.downloadFileAsyncWithProgress.mockRejectedValue(new Error('Network error'));
 
     await expect(
-      downloadFileAsyncWithProgress('https://fail.com/x', 'file:///dest', 'dl-002'),
+      downloadFileAsyncWithProgress('https://fail.com/x', 'file:///dest', 'dl-002', {}),
     ).rejects.toThrow('Network error');
   });
 });

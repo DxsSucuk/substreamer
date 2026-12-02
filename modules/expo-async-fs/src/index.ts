@@ -76,15 +76,17 @@ export function getDirectorySizeAsync(uri: string): Promise<number> {
 }
 
 /**
- * Download a file on the native layer with progress events.
+ * Download a file on the native layer with progress events, sending
+ * `headers` with the request.
  * Returns the destination URI and total bytes written.
  */
 export function downloadFileAsyncWithProgress(
   url: string,
   destinationUri: string,
   downloadId: string,
+  headers: Record<string, string>,
 ): Promise<{ uri: string; bytes: number }> {
-  return ExpoAsyncFsModule.downloadFileAsyncWithProgress(url, destinationUri, downloadId);
+  return ExpoAsyncFsModule.downloadFileAsyncWithProgress(url, destinationUri, downloadId, headers);
 }
 
 /**

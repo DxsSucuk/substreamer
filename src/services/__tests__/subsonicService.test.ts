@@ -1,6 +1,12 @@
 jest.mock('subsonic-api', () => ({
   __esModule: true,
-  default: class {},
+  // Keeps each constructor config so tests can inspect what the service passed.
+  default: class MockSubsonicAPI {
+    static configs: unknown[] = [];
+    constructor(config: unknown) {
+      MockSubsonicAPI.configs.push(config);
+    }
+  },
 }));
 jest.mock('expo-crypto', () => ({
   getRandomValues: jest.fn((arr: Uint8Array) => arr),
@@ -376,6 +382,61 @@ describe('getApi', () => {
     } as any);
     const api2 = getApi();
     expect(api2).not.toBe(api1);
+  });
+});
+
+describe('User-Agent', () => {
+  const { default: SubsonicAPI } = require('subsonic-api');
+  const { APP_USER_AGENT } = require('../../constants/userAgent');
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it('gives every SubsonicAPI instance a fetch that adds the app User-Agent', async () => {
+    const { buildPingApi, getApi, login } = require('../subsonicService');
+    SubsonicAPI.prototype.ping = jest.fn().mockResolvedValue({ status: 'ok', version: '1.16.0' });
+    SubsonicAPI.configs.length = 0;
+
+    await login('https://music.example.com', 'user', 'pass');
+    getApi();
+    buildPingApi('https://music.example.com');
+    expect(SubsonicAPI.configs).toHaveLength(3);
+
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true });
+    globalThis.fetch = mockFetch;
+    for (const config of SubsonicAPI.configs) {
+      await config.fetch('https://music.example.com/rest/ping.view', {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    for (const [url, init] of mockFetch.mock.calls) {
+      expect(url).toBe('https://music.example.com/rest/ping.view');
+      expect(init).toEqual({
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json', 'User-Agent': APP_USER_AGENT },
+      });
+    }
+  });
+
+  it('adds the User-Agent to a request the SDK sends without headers', async () => {
+    const { getApi } = require('../subsonicService');
+    SubsonicAPI.configs.length = 0;
+    getApi();
+
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true });
+    globalThis.fetch = mockFetch;
+    await SubsonicAPI.configs[0].fetch('https://music.example.com/auth/login', { method: 'POST', body: '{}' });
+
+    expect(mockFetch).toHaveBeenCalledWith('https://music.example.com/auth/login', {
+      method: 'POST',
+      body: '{}',
+      headers: { 'User-Agent': APP_USER_AGENT },
+    });
   });
 });
 
