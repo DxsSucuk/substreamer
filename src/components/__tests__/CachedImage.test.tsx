@@ -147,6 +147,7 @@ jest.mock('../../services/imageCacheLogger', () => ({
 /* ------------------------------------------------------------------ */
 
 import { CachedImage } from '../CachedImage';
+import { APP_USER_AGENT } from '../../constants/userAgent';
 
 function resetMocks(): void {
   mockGetCachedImageUri.mockReset();
@@ -186,6 +187,12 @@ function findImage(tree: ReturnType<typeof render>): { uri: string } | null {
   return null;
 }
 
+/** The full `source` prop of the rendered cover image, headers included. */
+function findSource(tree: ReturnType<typeof render>): { uri?: string; headers?: unknown } | null {
+  const images = tree.UNSAFE_queryAllByType(RNImage);
+  return images.length === 0 ? null : images[images.length - 1].props.source;
+}
+
 /** Flush the async cover-art resolution (promise microtasks + state apply). */
 async function flush(): Promise<void> {
   await act(async () => {
@@ -216,6 +223,13 @@ describe('LOCAL state', () => {
     expect(findImage(tree)?.uri).toBe('file:///cache/abc/150.jpg');
   });
 
+  it('sends no request headers for a file:// source', async () => {
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    expect(findSource(tree)).toEqual({ uri: 'file:///cache/abc/150.jpg' });
+  });
+
   it('does NOT call ensureCached when a cached file already exists', async () => {
     mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
     render(<CachedImage coverArtId="abc" size={150} />);
@@ -234,6 +248,13 @@ describe('REMOTE state', () => {
     const tree = render(<CachedImage coverArtId="abc" size={150} />);
     await flush();
     expect(findImage(tree)?.uri).toContain('id=abc&size=150');
+  });
+
+  it('sends the app User-Agent when it loads the cover from the server', async () => {
+    mockGetCachedImageUri.mockReturnValue(null);
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    expect(findSource(tree)?.headers).toEqual({ 'User-Agent': APP_USER_AGENT });
   });
 
   it('calls ensureCached after resolving a miss', async () => {
@@ -281,6 +302,7 @@ describe('PLACEHOLDER state', () => {
     );
     await flush();
     expect(findImage(tree)?.uri).toBe('https://ext.example/img.jpg');
+    expect(findSource(tree)?.headers).toEqual({ 'User-Agent': APP_USER_AGENT });
   });
 });
 

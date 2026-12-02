@@ -26,6 +26,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { errMessage } from '../utils/errorMessage';
 import { onAppForeground } from '../utils/onAppForeground';
 import { fetch } from 'expo/fetch';
+import { APP_USER_AGENT } from '../constants/userAgent';
 
 import { deleteDirectoryAsync, deleteFileAsync, existsAsync, listDirectoryAsync, listDirectoryWithSizesAsync } from 'expo-async-fs';
 import { resizeImageToFileAsync } from 'expo-image-resize';
@@ -1651,7 +1652,7 @@ async function downloadSourceImage(
   try {
     logImageCache(`download id=${coverArtId} start url=${url}`);
     const fetched = await withTimeout(
-      (signal) => fetch(url, { signal }),
+      (signal) => fetch(url, { signal, headers: { 'User-Agent': APP_USER_AGENT } }),
       SOURCE_FETCH_TIMEOUT_MS,
     );
     if (fetched === 'timeout') {

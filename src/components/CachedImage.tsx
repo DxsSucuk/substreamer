@@ -40,6 +40,7 @@ import {
 import { Image as ExpoImage } from 'expo-image';
 
 import WaveformLogo from './WaveformLogo';
+import { APP_USER_AGENT } from '../constants/userAgent';
 import {
   ensureCached,
   isRemoteFailed,
@@ -68,6 +69,8 @@ const MAX_LOGO_SIZE = 80;
 const LOGO_SCALE = 0.4;
 /** Default colour for the placeholder waveform bars. */
 const PLACEHOLDER_COLOR = 'rgba(150,150,150,0.25)';
+/** Sent with every cover loaded straight from a server rather than from disk. */
+const REMOTE_IMAGE_HEADERS = { 'User-Agent': APP_USER_AGENT };
 
 /** RN `resizeMode` → expo-image `contentFit`. Covers are square-filled ('cover'). */
 const RESIZE_MODE_TO_CONTENT_FIT: Record<string, 'cover' | 'contain' | 'fill' | 'none'> = {
@@ -291,7 +294,11 @@ export const CachedImage = memo(function CachedImage({
       </View>
       {renderUri && (
         <ExpoImage
-          source={{ uri: renderUri }}
+          source={
+            /^https?:\/\//i.test(renderUri)
+              ? { uri: renderUri, headers: REMOTE_IMAGE_HEADERS }
+              : { uri: renderUri }
+          }
           style={StyleSheet.absoluteFill as ImageStyle}
           contentFit={contentFit}
           onError={onError}
