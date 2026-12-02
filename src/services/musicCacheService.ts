@@ -21,6 +21,7 @@
  */
 
 import { Directory, File, Paths } from 'expo-file-system';
+import { APP_USER_AGENT } from '../constants/userAgent';
 import { errMessage } from '../utils/errorMessage';
 import { onAppForeground } from '../utils/onAppForeground';
 
@@ -109,6 +110,9 @@ export const STARRED_SONGS_ITEM_ID = '__starred__';
 
 /** Sentinel coverArtId so CachedImage renders a branded placeholder. */
 export const STARRED_COVER_ART_ID = '__starred_cover__';
+
+/** Request headers for every audio file fetched from the server. */
+const DOWNLOAD_HEADERS = { 'User-Agent': APP_USER_AGENT };
 
 const MIME_TO_AUDIO_EXT: Record<string, string> = {
   'audio/mpeg': 'mp3',
@@ -1493,7 +1497,7 @@ async function downloadSong(track: Child, workerId: number): Promise<CachedSongM
   try {
     beginDownload(track.id);
     const tmpDest = new File(albumDir, tmpName);
-    await downloadFileAsyncWithProgress(url, tmpDest.uri, track.id);
+    await downloadFileAsyncWithProgress(url, tmpDest.uri, track.id, DOWNLOAD_HEADERS);
     if (workerId !== processingId && isReidRunning()) {
       try { tmpDest.delete(); } catch { /* best-effort */ }
       clearDownload(track.id);
@@ -1653,7 +1657,12 @@ export async function redownloadTrack(
     if (tmp.exists) {
       try { tmp.delete(); } catch { /* best-effort */ }
     }
-    await File.downloadFileAsync(url, tmp);
+    // The queue's native download, so the request carries the app's trusted
+    // certificates and User-Agent. Cleared up front in the speed tracker so a
+    // redownload stays out of the queue's speed and active-download figures.
+    const downloadId = `redownload:${trackId}`;
+    clearDownload(downloadId);
+    await downloadFileAsyncWithProgress(url, tmp.uri, downloadId, DOWNLOAD_HEADERS);
     const bytes = tmp.exists ? tmp.size ?? 0 : 0;
     if (bytes === 0) {
       // Empty/failed download — discard the tmp and keep the existing file.
