@@ -1,7 +1,11 @@
 const mockInstallHeadlessMediaService = jest.fn();
+const mockInstallNowPlayingWidgetService = jest.fn();
 
 jest.mock('../headlessMediaService', () => ({
   installHeadlessMediaService: () => mockInstallHeadlessMediaService(),
+}));
+jest.mock('../nowPlayingWidgetService', () => ({
+  installNowPlayingWidgetService: () => mockInstallNowPlayingWidgetService(),
 }));
 jest.mock('../nowPlayingPlaceholder', () => ({
   ensureNowPlayingPlaceholderUri: () => 'file:///placeholder.png',
@@ -24,6 +28,7 @@ async function loadBootstrap(configureResult: Promise<void> = Promise.resolve())
 
 beforeEach(() => {
   mockInstallHeadlessMediaService.mockClear();
+  mockInstallNowPlayingWidgetService.mockClear();
 });
 
 describe('playerBootstrap', () => {
@@ -32,15 +37,17 @@ describe('playerBootstrap', () => {
     expect(configure).toHaveBeenCalledWith(expect.objectContaining({ userAgent: APP_USER_AGENT }));
   });
 
-  it('registers the browse service once the player is configured', async () => {
+  it('registers the browse and widget services once the player is configured', async () => {
     await loadBootstrap();
     expect(mockInstallHeadlessMediaService).toHaveBeenCalledTimes(1);
+    expect(mockInstallNowPlayingWidgetService).toHaveBeenCalledTimes(1);
   });
 
-  it('logs and skips the browse service when configure fails', async () => {
+  it('logs and skips both services when configure fails', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     await loadBootstrap(Promise.reject(new Error('no native player')));
     expect(mockInstallHeadlessMediaService).not.toHaveBeenCalled();
+    expect(mockInstallNowPlayingWidgetService).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith('[playerBootstrap] configure failed:', 'no native player');
     warn.mockRestore();
   });
