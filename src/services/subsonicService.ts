@@ -16,6 +16,7 @@ import SubsonicAPI, {
 } from 'subsonic-api';
 
 import { resolveServerBase } from '../../modules/expo-ssl-trust/src';
+import { APP_USER_AGENT } from '../constants/userAgent';
 import i18n from '../i18n/i18n';
 
 import { authStore } from '../store/authStore';
@@ -55,6 +56,13 @@ export function normalizeServerUrl(url: string): string {
 const SUBSONIC_CLIENT_NAME = 'substreamer8';
 const SUBSONIC_API_VERSION = '1.15.0';
 
+// Handed to the SDK so every API request carries the app User-Agent.
+const fetchWithUserAgent: typeof fetch = (input, init) =>
+  fetch(input, {
+    ...init,
+    headers: { ...(init?.headers as Record<string, string> | undefined), 'User-Agent': APP_USER_AGENT },
+  });
+
 let cachedApi: SubsonicAPI | null = null;
 let cachedKey: string | null = null;
 
@@ -91,6 +99,7 @@ export async function login(
     crypto: reactNativeCrypto,
     clientName: SUBSONIC_CLIENT_NAME,
     clientVersion: SUBSONIC_API_VERSION,
+    fetch: fetchWithUserAgent,
   });
 
   try {
@@ -168,6 +177,7 @@ export function getApiUnchecked(): SubsonicAPI | null {
     crypto: reactNativeCrypto,
     clientName: SUBSONIC_CLIENT_NAME,
     clientVersion: SUBSONIC_API_VERSION,
+    fetch: fetchWithUserAgent,
   });
   cachedKey = key;
   return cachedApi;
@@ -202,6 +212,7 @@ export function buildPingApi(url: string): SubsonicAPI | null {
     crypto: reactNativeCrypto,
     clientName: SUBSONIC_CLIENT_NAME,
     clientVersion: SUBSONIC_API_VERSION,
+    fetch: fetchWithUserAgent,
   });
 }
 

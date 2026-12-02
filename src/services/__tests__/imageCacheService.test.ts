@@ -316,6 +316,7 @@ jest.mock('../../store/persistence/imageCacheTable', () => ({
 
 jest.mock('../subsonicService');
 
+import { APP_USER_AGENT } from '../../constants/userAgent';
 import { defaultCollator } from '../../utils/intl';
 import { getCoverArtUrl } from '../subsonicService';
 import {
@@ -721,7 +722,10 @@ describe('download pipeline — cacheAllSizes + processQueue', () => {
     // fetch was called for the 600px source
     expect(mockFetch).toHaveBeenCalledWith(
       'https://example.com/cover.jpg',
-      expect.objectContaining({ signal: expect.anything() }),
+      expect.objectContaining({
+        signal: expect.anything(),
+        headers: { 'User-Agent': APP_USER_AGENT },
+      }),
     );
     // addFile was called for the source + 3 resized variants
     expect(mockUpsertCachedImage).toHaveBeenCalled();

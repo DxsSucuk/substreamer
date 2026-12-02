@@ -21,6 +21,7 @@
  */
 
 import { Directory, File, Paths } from 'expo-file-system';
+import { APP_USER_AGENT } from '../constants/userAgent';
 import { errMessage } from '../utils/errorMessage';
 import { onAppForeground } from '../utils/onAppForeground';
 
@@ -110,6 +111,9 @@ export const STARRED_SONGS_ITEM_ID = '__starred__';
 /** Sentinel coverArtId so CachedImage renders a branded placeholder. */
 export const STARRED_COVER_ART_ID = '__starred_cover__';
 
+/** Request headers for every audio file fetched from the server. */
+const DOWNLOAD_HEADERS = { 'User-Agent': APP_USER_AGENT };
+
 const MIME_TO_AUDIO_EXT: Record<string, string> = {
   'audio/mpeg': 'mp3',
   'audio/flac': 'flac',
@@ -135,6 +139,16 @@ function getTrackFileExtension(track: Child): string {
     return MIME_TO_AUDIO_EXT[mime] ?? 'dat';
   }
   return 'dat';
+}
+
+/** Whether a cached file can be reused under the current download format. `raw` reuses anything. */
+function cachedFileMatchesSetting(
+  existing: { suffix?: string },
+  track: Child,
+): boolean {
+  const { downloadFormat } = playbackSettingsStore.getState();
+  if (downloadFormat === 'raw') return true;
+  return existing.suffix === getTrackFileExtension(track);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1029,7 +1043,7 @@ export async function enqueueSongDownload(song: Child): Promise<void> {
   // just create the `song:` item + edge so it shows up in the browser, and
   // refresh the promoted metadata with whatever the caller supplied. The real
   // `Child` goes along, so the `cached_song_*` mirrors are rebuilt too.
-  if (song.id in state.cachedSongs) {
+  if (song.id in state.cachedSongs && cachedFileMatchesSetting(state.cachedSongs[song.id], song)) {
     const existing = state.cachedSongs[song.id];
     musicCacheStore.getState().upsertCachedSong(
       { ...existing, ...promotedSongFieldsFromChild(song) },
@@ -1333,7 +1347,7 @@ async function downloadItem(queueItem: DownloadQueueItem, myId: number): Promise
     }
     seen.add(song.id);
     const existing = state0.cachedSongs[song.id];
-    if (existing) {
+    if (existing && cachedFileMatchesSetting(existing, song)) {
       preScannedSongs.add(`${i}`);
       itemEdges.push({ position, songId: song.id });
       itemSongsForCommit.set(song.id, existing);
@@ -1474,7 +1488,7 @@ async function downloadItem(queueItem: DownloadQueueItem, myId: number): Promise
  */
 async function downloadSong(track: Child, workerId: number): Promise<CachedSongMeta | null> {
   const existing = musicCacheStore.getState().cachedSongs[track.id];
-  if (existing) return existing;
+  if (existing && cachedFileMatchesSetting(existing, track)) return existing;
 
   await ensureCoverArtAuth();
 
@@ -1493,7 +1507,10 @@ async function downloadSong(track: Child, workerId: number): Promise<CachedSongM
   try {
     beginDownload(track.id);
     const tmpDest = new File(albumDir, tmpName);
-    await downloadFileAsyncWithProgress(url, tmpDest.uri, track.id);
+    await downloadFileAsyncWithProgress(url, tmpDest.uri, track.id, DOWNLOAD_HEADERS);
+    // A 2xx with an empty body is not a download; recording it leaves a song
+    // marked downloaded that can never play.
+    if (!tmpDest.size) throw new Error('Empty download');
     if (workerId !== processingId && isReidRunning()) {
       try { tmpDest.delete(); } catch { /* best-effort */ }
       clearDownload(track.id);
@@ -1505,6 +1522,14 @@ async function downloadSong(track: Child, workerId: number): Promise<CachedSongM
       try { dest.delete(); } catch { /* best-effort */ }
     }
     await tmpDest.move(dest);
+
+    // Remove the old-format file this download replaced.
+    if (existing && existing.suffix !== ext) {
+      const stale = resolveSongFile(existing);
+      if (stale.exists && stale.uri !== dest.uri) {
+        try { stale.delete(); } catch { /* best-effort */ }
+      }
+    }
 
     const bytes = dest.exists ? dest.size ?? 0 : 0;
 
@@ -1653,7 +1678,12 @@ export async function redownloadTrack(
     if (tmp.exists) {
       try { tmp.delete(); } catch { /* best-effort */ }
     }
-    await File.downloadFileAsync(url, tmp);
+    // The queue's native download, so the request carries the app's trusted
+    // certificates and User-Agent. Cleared up front in the speed tracker so a
+    // redownload stays out of the queue's speed and active-download figures.
+    const downloadId = `redownload:${trackId}`;
+    clearDownload(downloadId);
+    await downloadFileAsyncWithProgress(url, tmp.uri, downloadId, DOWNLOAD_HEADERS);
     const bytes = tmp.exists ? tmp.size ?? 0 : 0;
     if (bytes === 0) {
       // Empty/failed download — discard the tmp and keep the existing file.

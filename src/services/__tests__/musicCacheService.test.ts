@@ -51,7 +51,6 @@ jest.mock('expo-file-system', () => {
     write = jest.fn();
     delete = jest.fn(() => { fileDeletes.push(this.uri); });
     move = jest.fn();
-    static downloadFileAsync = jest.fn().mockResolvedValue(undefined);
   }
   class MockDirectory {
     uri: string;
@@ -348,6 +347,7 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
   };
 });
 
+import { APP_USER_AGENT } from '../../constants/userAgent';
 import { musicCacheStore, whenQueuePayloadWritten } from '../../store/musicCacheStore';
 import { favoritesStore } from '../../store/favoritesStore';
 import { getDb } from '../../store/persistence/db';
@@ -925,6 +925,23 @@ describe('forceRecoverDownloadsAsync', () => {
 /* ------------------------------------------------------------------ */
 
 describe('enqueueAlbumDownload', () => {
+  it('sends the app User-Agent with each track download', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-ua', name: 'X', song: [makeChild('ua-t1', { albumId: 'album-ua' })],
+    });
+    await enqueueAlbumDownload('album-ua');
+    await waitForQueueIdle();
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledWith(
+      'https://example.com/stream',
+      expect.stringContaining('ua-t1'),
+      'ua-t1',
+      { 'User-Agent': APP_USER_AGENT },
+    );
+  });
+
   it('skips if already fully downloaded (no missing songs)', async () => {
     // A cached_items row that matches the server album exactly → top-up
     // fetches fresh album data, sees no missing songs, and returns without
@@ -2398,6 +2415,49 @@ describe('download pipeline', () => {
     expect(musicCacheStore.getState().cachedSongs['fmt-t1'].suffix).toBe('mp3');
   });
 
+  it('re-downloads a cached song whose format no longer matches downloadFormat', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    playbackSettingsStore.setState({ downloadFormat: 'mp3', downloadMaxBitRate: 192 } as any);
+
+    seedSong(makeCachedSong('s1', { suffix: 'm4a', albumId: 'album-A' }));
+    seedItem('album-A', { type: 'album', songIds: ['s1'] });
+
+    mockFetchPlaylist.mockResolvedValue({
+      id: 'pl-fmt-changed',
+      name: 'X',
+      entry: [makeChild('s1', { suffix: 'm4a', albumId: 'album-A' })],
+    });
+    await enqueuePlaylistDownload('pl-fmt-changed');
+    await waitForQueueIdle();
+
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    expect(musicCacheStore.getState().cachedSongs['s1'].suffix).toBe('mp3');
+    expect(fileDeletes.some((u) => u.endsWith('/album-A/s1.m4a'))).toBe(true);
+  });
+
+  it('still reuses the cached copy when its format matches downloadFormat', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    playbackSettingsStore.setState({ downloadFormat: 'mp3', downloadMaxBitRate: 192 } as any);
+
+    seedSong(makeCachedSong('s1', { suffix: 'mp3', albumId: 'album-A' }));
+    seedItem('album-A', { type: 'album', songIds: ['s1'] });
+
+    mockFetchPlaylist.mockResolvedValue({
+      id: 'pl-fmt-match',
+      name: 'X',
+      entry: [makeChild('s1', { suffix: 'flac', albumId: 'album-A' }), makeChild('s2', { albumId: 'album-B' })],
+    });
+    await enqueuePlaylistDownload('pl-fmt-match');
+    await waitForQueueIdle();
+
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    expect(musicCacheStore.getState().cachedSongs['s1'].suffix).toBe('mp3');
+  });
+
   it('errors when getDownloadStreamUrl returns null', async () => {
     mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
     (getDownloadStreamUrl as jest.Mock).mockReturnValue(null);
@@ -2424,6 +2484,43 @@ describe('download pipeline', () => {
     await waitForQueueIdle();
     const item = musicCacheStore.getState().downloadQueue.find((q: any) => q.itemId === 'album-fail');
     if (item) expect(item.status).toBe('error');
+  });
+
+  it('errors instead of recording a song when the download is empty', async () => {
+    mockFileExists = true;
+    mockFileSize = 0;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-empty',
+      name: 'X',
+      song: [makeChild('empty-t1', { albumId: 'album-empty' })],
+    });
+    await enqueueAlbumDownload('album-empty');
+    await waitForQueueIdle();
+
+    expect(musicCacheStore.getState().cachedSongs['empty-t1']).toBeUndefined();
+    expect(musicCacheStore.getState().cachedItems['album-empty']).toBeUndefined();
+    const item = musicCacheStore.getState().downloadQueue.find((q: any) => q.itemId === 'album-empty');
+    expect(item?.status).toBe('error');
+    expect(fileDeletes.some((u) => u.includes('/album-empty/empty-t1.') && u.endsWith('.tmp'))).toBe(true);
+  });
+
+  it('retries an empty download and records the retry', async () => {
+    mockFileExists = true;
+    mockFileSize = 0;
+    mockDownloadFileAsyncWithProgress
+      .mockImplementationOnce(async () => { mockFileSize = 0; })
+      .mockImplementationOnce(async () => { mockFileSize = 5000; });
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-retry',
+      name: 'X',
+      song: [makeChild('retry-t1', { albumId: 'album-retry' })],
+    });
+    await enqueueAlbumDownload('album-retry');
+    await waitForQueueIdle();
+
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(2);
+    expect(musicCacheStore.getState().cachedSongs['retry-t1'].bytes).toBe(5000);
   });
 
   it('deduplicates song within a playlist item', async () => {
@@ -3080,18 +3177,16 @@ describe('redownloadTrack', () => {
   });
 
   it('false when download throws', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { File } = require('expo-file-system');
-    File.downloadFileAsync.mockRejectedValueOnce(new Error('net'));
+    mockDownloadFileAsyncWithProgress.mockRejectedValueOnce(new Error('net'));
+    mockFileExists = true;
+    mockFileSize = 8000;
     seedSong(makeCachedSong('t1'));
     seedItem('album-1', { type: 'album', songIds: ['t1'] });
     expect(await redownloadTrack('album-1', 't1')).toBe(false);
   });
 
   it('returns true on success', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { File } = require('expo-file-system');
-    File.downloadFileAsync.mockResolvedValue(undefined);
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
     mockFileExists = true;
     mockFileSize = 8000;
     seedSong(makeCachedSong('t1'));
@@ -3099,10 +3194,38 @@ describe('redownloadTrack', () => {
     expect(await redownloadTrack('album-1', 't1')).toBe(true);
   });
 
+  it('downloads through the native download with the app User-Agent', async () => {
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFileExists = true;
+    mockFileSize = 8000;
+    seedSong(makeCachedSong('t1'));
+    seedItem('album-1', { type: 'album', songIds: ['t1'] });
+    expect(await redownloadTrack('album-1', 't1')).toBe(true);
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledWith(
+      'https://example.com/stream',
+      expect.stringMatching(/t1\.[a-z0-9]+\.tmp$/),
+      'redownload:t1',
+      { 'User-Agent': APP_USER_AGENT },
+    );
+  });
+
+  it('keeps a redownload out of the queue speed and active-download figures', async () => {
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFileExists = true;
+    mockFileSize = 8000;
+    seedSong(makeCachedSong('t1'));
+    seedItem('album-1', { type: 'album', songIds: ['t1'] });
+    (beginDownload as jest.Mock).mockClear();
+    (clearDownload as jest.Mock).mockClear();
+    await redownloadTrack('album-1', 't1');
+    expect(clearDownload).toHaveBeenCalledWith('redownload:t1');
+    expect((clearDownload as jest.Mock).mock.invocationCallOrder[0])
+      .toBeLessThan(mockDownloadFileAsyncWithProgress.mock.invocationCallOrder[0]);
+    expect(beginDownload).not.toHaveBeenCalled();
+  });
+
   it('uses downloadFormat extension when not raw', async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { File } = require('expo-file-system');
-    File.downloadFileAsync.mockResolvedValue(undefined);
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
     mockFileExists = true;
     mockFileSize = 8000;
     playbackSettingsStore.setState({ downloadFormat: 'mp3', downloadMaxBitRate: null } as any);

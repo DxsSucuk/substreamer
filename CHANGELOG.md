@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.1.9-3] - 2026-12-02
+
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/346
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/347
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/348
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/349
+## [8.1.9-2] - 2026-11-30
+
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/323
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/342
+## [8.1.9-1] - 2026-11-03
+
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/317
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/318
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/319
+- fix: empty downloads counted as successful
 ## [8.1.9] - 2026-10-13
 
 - ci: update coverage badge [skip ci]

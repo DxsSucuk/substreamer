@@ -51,6 +51,7 @@
       },
       "permissions": [
         "ACCESS_FINE_LOCATION",
+        "ACCESS_LOCAL_NETWORK",
         "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "POST_NOTIFICATIONS"
       ],
@@ -111,6 +112,7 @@
         }
       ],
       "./plugins/location-feature-optional",
+      "./plugins/with-app-music-category",
       "./plugins/strip-push-entitlement",
       "./plugins/with-disable-sync-mount-props-override",
       "./plugins/with-android-app-actions",
