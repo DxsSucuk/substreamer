@@ -154,8 +154,8 @@ export function AlbumDetailScreen() {
     // a normal open answers from the local database when we already hold the tracks.
     const data = await fetchAlbumDetail(albumId, { force: isRefresh });
     setAlbum(data);
-    if (isRefresh && data?.id) {
-      refreshCoverArt(data.id, 'album-detail-pull').catch(() => { /* non-critical */ });
+    if (isRefresh && data?.coverArt) {
+      refreshCoverArt(data.coverArt, 'album-detail-pull').catch(() => { /* non-critical */ });
     }
     return data ? null : t('albumNotFound');
   }, [t]);

@@ -70,6 +70,7 @@ const IN_SCOPE: readonly string[] = (() => {
     'queue_snapshot_song_artists', 'queue_snapshot_song_album_artists',
     'queue_snapshot_song_contributors', 'queue_snapshot_song_moods',
     'mbid_overrides', 'scrobble_exclusions',
+    'lyrics', 'lyric_lines', 'lyrics_absent',
   ];
   // Documented exclusions: KV, the cleared image cache, the cleared download queue.
   const excluded = (t: string): boolean =>

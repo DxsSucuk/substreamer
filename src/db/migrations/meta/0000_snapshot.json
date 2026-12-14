@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4ddbf233-8996-4242-9fdd-84d1f3338f24",
+  "id": "590e1017-0400-45d0-84a7-caeb2c205790",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "album_artists": {
@@ -1483,7 +1483,15 @@
           "autoincrement": false
         }
       },
-      "indexes": {},
+      "indexes": {
+        "idx_cached_albums_artist_id": {
+          "name": "idx_cached_albums_artist_id",
+          "columns": [
+            "artist_id"
+          ],
+          "isUnique": false
+        }
+      },
       "foreignKeys": {
         "cached_albums_item_id_cached_items_item_id_fk": {
           "name": "cached_albums_item_id_cached_items_item_id_fk",
@@ -1499,6 +1507,67 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "cached_artists": {
+      "name": "cached_artists",
+      "columns": {
+        "artist_id": {
+          "name": "artist_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sort_name": {
+          "name": "sort_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "sort_title": {
+          "name": "sort_title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "cover_art": {
+          "name": "cover_art",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "biography": {
+          "name": "biography",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "idx_cached_artists_sort": {
+          "name": "idx_cached_artists_sort",
+          "columns": [
+            "sort_title",
+            "artist_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
@@ -2585,6 +2654,13 @@
           "name": "idx_cached_songs_album_id",
           "columns": [
             "album_id"
+          ],
+          "isUnique": false
+        },
+        "idx_cached_songs_artist_id": {
+          "name": "idx_cached_songs_artist_id",
+          "columns": [
+            "artist_id"
           ],
           "isUnique": false
         }
@@ -5060,6 +5136,30 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "lyrics_absent": {
+      "name": "lyrics_absent",
+      "columns": {
+        "song_id": {
+          "name": "song_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "checked_at": {
+          "name": "checked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
           "autoincrement": false
         }
       },

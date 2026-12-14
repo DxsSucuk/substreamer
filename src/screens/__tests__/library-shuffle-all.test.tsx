@@ -63,7 +63,7 @@ describe('LibraryScreen shuffle-all button', () => {
     await waitFor(() => expect(r.queryByTestId('shuffle-all')).not.toBeNull());
   });
 
-  it('is hidden on Playlists, and on Artists under the Downloaded filter', async () => {
+  it('is hidden on Playlists, and shown on Artists under the Downloaded filter', async () => {
     await addSong();
     const r = render(<LibraryScreen />);
     await waitFor(() => expect(r.queryByTestId('shuffle-all')).not.toBeNull());
@@ -74,8 +74,8 @@ describe('LibraryScreen shuffle-all button', () => {
     fireEvent.press(r.getByText('Artists'));
     await waitFor(() => expect(r.queryByTestId('shuffle-all')).not.toBeNull());
 
-    act(() => filterBarStore.setState({ downloadedOnly: true }));
-    await waitFor(() => expect(r.queryByTestId('shuffle-all')).toBeNull());
+    await act(async () => filterBarStore.setState({ downloadedOnly: true }));
+    await waitFor(() => expect(r.getByTestId('shuffle-all').props.children).toBe('true:false'));
   });
 
   it('hides while an A-Z scroller is dragged, and returns after', async () => {

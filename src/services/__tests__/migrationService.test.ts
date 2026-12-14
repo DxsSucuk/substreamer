@@ -87,7 +87,7 @@ jest.mock('../../store/persistence/musicCacheTables', () => ({
   countDownloadQueueItems: jest.fn(() => 0),
   readPragma: jest.fn(() => '1'),
   insertCachedItemSong: jest.fn(),
-  upsertCachedItem: jest.fn(),
+  upsertCachedItem: jest.fn(async () => undefined),
   // Task 17 schema helper.
   addColumnIfMissing: jest.fn(() => false),
   // Task 39 reads the download queue's payload rows.

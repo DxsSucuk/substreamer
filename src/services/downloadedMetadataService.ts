@@ -13,11 +13,13 @@
  * cached entry offline anyway). One run at a time. Bounded concurrency.
  */
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
+import { queueLyricsPrefetch } from './lyricsPrefetchService';
 import { downloadedMetadataRefreshStore } from '../store/downloadedMetadataRefreshStore';
 import { musicCacheStore } from '../store/musicCacheStore';
 import { offlineModeStore } from '../store/offlineModeStore';
 import { getDb } from '../store/persistence/db';
 import { UNKNOWN_ALBUM_ID } from '../store/persistence/musicCacheTables';
+import { refreshCachedArtists } from '../db/repository/cachedArtists';
 import { albumCoverTokens } from '../db/repository/coverArt';
 import { albumIdsWithSongs } from '../db/repository/songs';
 import { playlistIdsWithSongs } from '../db/repository/playlists';
@@ -47,7 +49,31 @@ export async function refreshDownloadedMetadata(opts: {
 }): Promise<RefreshOutcome> {
   const outcome = await fetchDownloadedMetadata(opts);
   await repairAlbumItemCovers();
+  await recaptureCachedArtists();
+  // The manual refresh also backfills lyrics for every downloaded song, in the background.
+  // Songs with stored lyrics or a "none found" marker are skipped.
+  if (opts.mode === 'all') {
+    const songs = Object.values(musicCacheStore.getState().cachedSongs);
+    void queueLyricsPrefetch(
+      songs.map((song) => ({ id: song.id, artist: song.artist, title: song.title })),
+    );
+  }
   return outcome;
+}
+
+/**
+ * Re-capture every downloaded artist from the current library rows, so names, covers, bios
+ * and sort keys (including a changed article list) reach `cached_artists`.
+ * Local data only, so it runs offline too.
+ */
+async function recaptureCachedArtists(): Promise<void> {
+  const db = getDb();
+  if (db === null) return;
+  try {
+    await refreshCachedArtists(db, { all: true });
+  } catch {
+    // Best effort: the rows captured at download time still serve, and the next pass retries.
+  }
 }
 
 /**

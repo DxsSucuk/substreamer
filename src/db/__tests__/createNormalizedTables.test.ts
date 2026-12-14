@@ -90,6 +90,28 @@ describe('ensureNormalizedSchema', () => {
     expect(row?.title).toBe('Alpha');
   });
 
+  it('adds the downloaded-artist table and indexes to a database that predates them', () => {
+    const db = getDb()!;
+    ensureNormalizedSchema(db);
+    db.execSync('DROP TABLE IF EXISTS cached_artists');
+    db.execSync('DROP INDEX IF EXISTS idx_cached_songs_artist_id');
+    db.execSync('DROP INDEX IF EXISTS idx_cached_albums_artist_id');
+
+    ensureNormalizedSchema(db);
+
+    const indexes = db
+      .getAllSync<{ name: string; tbl_name: string }>(
+        "SELECT name, tbl_name FROM sqlite_master WHERE type='index' AND name IN " +
+          "('idx_cached_songs_artist_id', 'idx_cached_albums_artist_id', 'idx_cached_artists_sort') " +
+          'ORDER BY name',
+      );
+    expect(indexes).toEqual([
+      { name: 'idx_cached_albums_artist_id', tbl_name: 'cached_albums' },
+      { name: 'idx_cached_artists_sort', tbl_name: 'cached_artists' },
+      { name: 'idx_cached_songs_artist_id', tbl_name: 'cached_songs' },
+    ]);
+  });
+
   it('cascade-deletes children with their parent', () => {
     const db = getDb();
     ensureNormalizedSchema(db!);
@@ -117,6 +139,17 @@ describe('drop scope', () => {
     // DDL moves on, so it would never be dropped again and would leak across accounts.
     const inDdl = new Set(ddlTableNames());
     expect(MODEL_TABLES.filter((n) => !inDdl.has(n))).toEqual([]);
+  });
+
+  it('keeps cached_artists, which holds downloaded data with no server copy', () => {
+    expect(KEPT_TABLES).toContain('cached_artists');
+    expect(normalizedTableNames()).not.toContain('cached_artists');
+  });
+
+  it('drops the "none found" lyrics markers at logout, with the lyrics they belong to', () => {
+    expect(normalizedTableNames()).toEqual(
+      expect.arrayContaining(['lyrics', 'lyric_lines', 'lyrics_absent']),
+    );
   });
 
   it('never exposes a kept table as droppable', () => {

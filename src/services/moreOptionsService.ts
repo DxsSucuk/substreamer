@@ -334,16 +334,31 @@ async function fetchAllArtistSongs(
 
   if (offline) {
     const state = musicCacheStore.getState();
+    // Match on the row (cheap) and build the full `Child` only for the hits. A song held
+    // by several items (its album plus a playlist or the starred set) is taken once. Album
+    // name and cover are the song's own; only its album item may supply them instead.
     const items = Object.values(state.cachedItems);
-    // Match on the row (cheap) and build the full `Child` only for the hits.
-    // `album`/`coverArt` keep coming from the containing item, as they always have.
-    const songs = items.flatMap((item) =>
-      item.songIds.flatMap((id) => {
-        if (state.cachedSongs[id]?.artist !== artistName) return [];
+    const albumsFirst = [
+      ...items.filter((item) => item.type === 'album'),
+      ...items.filter((item) => item.type !== 'album'),
+    ];
+    const seen = new Set<string>();
+    const songs: Child[] = [];
+    for (const item of albumsFirst) {
+      for (const id of item.songIds) {
+        if (seen.has(id)) continue;
+        const row = state.cachedSongs[id];
+        if (!row || (row.artist !== artistName && row.artistId !== artistId)) continue;
         const envelope = getSongEnvelope(id);
-        return envelope ? [{ ...envelope, album: item.name, coverArt: item.coverArtId }] : [];
-      }),
-    );
+        if (!envelope) continue;
+        seen.add(id);
+        songs.push(
+          item.type === 'album'
+            ? { ...envelope, album: item.name, coverArt: item.coverArtId }
+            : envelope,
+        );
+      }
+    }
 
     if (songs.length === 0) {
       processingOverlayStore.getState().showError(i18n.t('noOfflineSongsByArtist', { artist: artistName }));
@@ -410,8 +425,52 @@ export async function playMoreByArtist(artistId: string, artistName: string): Pr
 }
 
 /**
- * Play all songs by an artist. When shuffle is false, songs are ordered
- * chronologically by album (year → disc → track). No song count cap.
+ * An artist's songs in listening order: by year, each album kept together (albums of
+ * the same year in the order they first appear), then disc and track.
+ */
+export function sortArtistSongs(songs: readonly Child[]): Child[] {
+  const albumOrder = new Map<string, number>();
+  for (const song of songs) {
+    const key = song.albumId ?? '';
+    if (!albumOrder.has(key)) albumOrder.set(key, albumOrder.size);
+  }
+  return [...songs].sort((a, b) => {
+    const yearDiff = (a.year ?? 0) - (b.year ?? 0);
+    if (yearDiff !== 0) return yearDiff;
+    const albumDiff = albumOrder.get(a.albumId ?? '')! - albumOrder.get(b.albumId ?? '')!;
+    if (albumDiff !== 0) return albumDiff;
+    const discDiff = (a.discNumber ?? 1) - (b.discNumber ?? 1);
+    if (discDiff !== 0) return discDiff;
+    return (a.track ?? 0) - (b.track ?? 0);
+  });
+}
+
+/**
+ * Add all songs by an artist, in sortArtistSongs order, to the end of the play queue.
+ * No song count cap, like playAllByArtist.
+ */
+export async function addArtistToQueue(artistId: string, artistName: string): Promise<void> {
+  processingOverlayStore.getState().show(i18n.t('loading'));
+
+  try {
+    const songs = await fetchAllArtistSongs(artistId, artistName);
+    if (!songs) return;
+
+    const count = await addToQueue(sortArtistSongs(songs));
+    if (count > 0) {
+      processingOverlayStore.getState().showSuccess(i18n.t('itemQueued', { count }));
+    } else {
+      // addToQueue already reported that nothing was playable.
+      processingOverlayStore.getState().hide();
+    }
+  } catch {
+    processingOverlayStore.getState().showError(i18n.t('failedToLoadArtistSongs', { artist: artistName }));
+  }
+}
+
+/**
+ * Play all songs by an artist. When shuffle is false, songs are in sortArtistSongs
+ * order. No song count cap.
  */
 export async function playAllByArtist(
   artistId: string,
@@ -428,14 +487,7 @@ export async function playAllByArtist(
     if (shuffle) {
       queue = shuffleArray(songs);
     } else {
-      // Sort by album year → disc → track for a natural listening order
-      queue = [...songs].sort((a, b) => {
-        const yearDiff = (a.year ?? 0) - (b.year ?? 0);
-        if (yearDiff !== 0) return yearDiff;
-        const discDiff = (a.discNumber ?? 1) - (b.discNumber ?? 1);
-        if (discDiff !== 0) return discDiff;
-        return (a.track ?? 0) - (b.track ?? 0);
-      });
+      queue = sortArtistSongs(songs);
     }
 
     await playTrack(queue[0], queue);

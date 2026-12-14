@@ -32,7 +32,7 @@ jest.mock('../serverCapabilityService', () => ({
 import i18n from '../../i18n/i18n';
 import { authStore } from '../../store/authStore';
 import { supports } from '../serverCapabilityService';
-import { clearApiCache, getLyricsForTrack } from '../subsonicService';
+import { clearApiCache, fetchLyricsForTrack, getLyricsForTrack } from '../subsonicService';
 
 const mockAuthStore = authStore as jest.Mocked<typeof authStore>;
 const mockSupports = supports as jest.MockedFunction<typeof supports>;
@@ -300,5 +300,130 @@ describe('getLyricsForTrack — not logged in / offline', () => {
     expect(data).toBeNull();
     expect(mockGetLyricsBySongId).not.toHaveBeenCalled();
     expect(mockGetLyrics).not.toHaveBeenCalled();
+  });
+});
+
+describe('fetchLyricsForTrack — found, none or error', () => {
+  const structuredHit = {
+    lyricsList: { structuredLyrics: [{ lang: 'en', synced: false, line: [{ value: 'hit' }] }] },
+  };
+  const expectOneCallEach = () => {
+    // At most two requests per song: one per endpoint.
+    expect(mockGetLyricsBySongId.mock.calls.length).toBeLessThanOrEqual(1);
+    expect(mockGetLyrics.mock.calls.length).toBeLessThanOrEqual(1);
+  };
+
+  it('structured throws and classic answers empty: error', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockRejectedValue(new Error('boom'));
+    mockGetLyrics.mockResolvedValue({ lyrics: {} });
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'error' });
+    expect(mockGetLyrics).toHaveBeenCalledTimes(1);
+    expectOneCallEach();
+  });
+
+  it('structured answers empty and classic throws: error', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({ lyricsList: {} });
+    mockGetLyrics.mockRejectedValue(new Error('boom'));
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'error' });
+  });
+
+  it('both answer empty: none', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({ lyricsList: {} });
+    mockGetLyrics.mockResolvedValue({ lyrics: {} });
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'none' });
+    expect(mockGetLyricsBySongId).toHaveBeenCalledTimes(1);
+    expect(mockGetLyrics).toHaveBeenCalledTimes(1);
+  });
+
+  it('structured found: found, without asking classic', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue(structuredHit);
+
+    const result = await fetchLyricsForTrack('t1', 'A', 'B');
+    expect(result.status).toBe('found');
+    expect(result.status === 'found' && result.data.lines).toEqual([{ startMs: 0, text: 'hit' }]);
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+  });
+
+  it('classic found after structured empty: found', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({ lyricsList: {} });
+    mockGetLyrics.mockResolvedValue({ lyrics: { value: 'classic' } });
+
+    const result = await fetchLyricsForTrack('t1', 'A', 'B');
+    expect(result.status === 'found' && result.data.source).toBe('classic');
+    expectOneCallEach();
+  });
+
+  it('classic found after structured threw: found', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockRejectedValue(new Error('boom'));
+    mockGetLyrics.mockResolvedValue({ lyrics: { value: 'classic' } });
+
+    expect((await fetchLyricsForTrack('t1', 'A', 'B')).status).toBe('found');
+  });
+
+  it('a Subsonic failure envelope from getLyricsBySongId is an error, not "no lyrics"', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({
+      status: 'failed',
+      error: { code: 70, message: 'not found' },
+    });
+    mockGetLyrics.mockResolvedValue({ lyrics: {} });
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'error' });
+  });
+
+  it('a Subsonic failure envelope from getLyrics is an error, not "no lyrics"', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({ lyricsList: {} });
+    mockGetLyrics.mockResolvedValue({ status: 'failed', error: { code: 70, message: 'not found' } });
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'error' });
+  });
+
+  it('no API: error, with no request', async () => {
+    mockAuthStore.getState.mockReturnValue({ isLoggedIn: false } as any);
+    mockSupports.mockReturnValue(true);
+
+    expect(await fetchLyricsForTrack('t1', 'A', 'B')).toEqual({ status: 'error' });
+    expect(mockGetLyricsBySongId).not.toHaveBeenCalled();
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+  });
+
+  it('nothing applicable (no structured support, no artist or title): none, with no request', async () => {
+    mockSupports.mockReturnValue(false);
+
+    expect(await fetchLyricsForTrack('t1')).toEqual({ status: 'none' });
+    expect(await fetchLyricsForTrack('t1', 'A')).toEqual({ status: 'none' });
+    expect(mockGetLyricsBySongId).not.toHaveBeenCalled();
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+  });
+
+  it('structured empty with no artist or title: none', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValue({});
+
+    expect(await fetchLyricsForTrack('t1')).toEqual({ status: 'none' });
+  });
+
+  it('getLyricsForTrack maps found to its data and none or error to null', async () => {
+    mockSupports.mockImplementation((cap) => cap === 'structuredLyrics');
+    mockGetLyricsBySongId.mockResolvedValueOnce(structuredHit);
+    expect((await getLyricsForTrack('t1', 'A', 'B'))?.lines).toEqual([{ startMs: 0, text: 'hit' }]);
+
+    mockGetLyricsBySongId.mockResolvedValueOnce({});
+    mockGetLyrics.mockResolvedValueOnce({ lyrics: {} });
+    expect(await getLyricsForTrack('t1', 'A', 'B')).toBeNull();
+
+    mockGetLyricsBySongId.mockRejectedValueOnce(new Error('boom'));
+    mockGetLyrics.mockRejectedValueOnce(new Error('boom'));
+    expect(await getLyricsForTrack('t1', 'A', 'B')).toBeNull();
   });
 });

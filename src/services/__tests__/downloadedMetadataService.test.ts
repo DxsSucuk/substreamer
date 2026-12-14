@@ -24,7 +24,10 @@ const mockCacheState = {
     string,
     { type: string; parentAlbumId?: string; songIds?: string[]; coverArtId?: string }
   >,
-  cachedSongs: {} as Record<string, { id: string; albumId?: string | null; srcAlbumId?: string }>,
+  cachedSongs: {} as Record<
+    string,
+    { id: string; albumId?: string | null; srcAlbumId?: string; title?: string; artist?: string }
+  >,
 };
 const mockAlbumState = { albums: {} as Record<string, unknown> };
 const mockPlaylistState = { playlists: {} as Record<string, unknown> };
@@ -58,7 +61,17 @@ jest.mock('../detailFetchService', () => ({
   fetchPlaylistDetail: (id: string, opts?: { prefetchCovers?: boolean }) => mockFetchPlaylist(id, opts),
 }));
 
-jest.mock('../../store/persistence/db', () => ({ getDb: () => ({}) }));
+const mockQueueLyricsPrefetch = jest.fn((_songs: unknown[]) => Promise.resolve());
+jest.mock('../lyricsPrefetchService', () => ({
+  queueLyricsPrefetch: (songs: unknown[]) => mockQueueLyricsPrefetch(songs),
+}));
+
+const mockDbHandle: { value: unknown } = { value: {} };
+jest.mock('../../store/persistence/db', () => ({ getDb: () => mockDbHandle.value }));
+const mockRefreshCachedArtists = jest.fn(async (_db: unknown, _opts: { all: boolean }) => {});
+jest.mock('../../db/repository/cachedArtists', () => ({
+  refreshCachedArtists: (db: unknown, opts: { all: boolean }) => mockRefreshCachedArtists(db, opts),
+}));
 
 // The normalized presence checks derive from the same album/playlist state the fetch
 // mocks populate, so the "has detail cached" gate + remaining-count behave as before.
@@ -95,6 +108,9 @@ beforeEach(() => {
   mockFailIds.clear();
   mockFetchAlbum.mockClear();
   mockFetchPlaylist.mockClear();
+  mockDbHandle.value = {};
+  mockRefreshCachedArtists.mockReset();
+  mockQueueLyricsPrefetch.mockClear();
 });
 
 describe('refreshDownloadedMetadata — outcome shape', () => {
@@ -242,5 +258,59 @@ describe('album item cover repair', () => {
     expect(mockUpsertCachedItem).toHaveBeenCalledWith(
       expect.objectContaining({ coverArtId: 'al-albA_h' }),
     );
+  });
+});
+
+describe('downloaded artist re-capture', () => {
+  it('re-captures every downloaded artist on each pass, offline too', async () => {
+    mockOfflineState.offlineMode = true;
+
+    await refreshDownloadedMetadata({ mode: 'all' });
+
+    expect(mockRefreshCachedArtists).toHaveBeenCalledTimes(1);
+    expect(mockRefreshCachedArtists).toHaveBeenCalledWith(mockDbHandle.value, { all: true });
+  });
+
+  it('still returns the outcome when the re-capture fails', async () => {
+    mockRefreshCachedArtists.mockRejectedValueOnce(new Error('boom'));
+
+    await expect(refreshDownloadedMetadata({ mode: 'missing' })).resolves.toEqual({
+      attempted: 0,
+      remaining: 0,
+    });
+  });
+
+  it('does nothing without a database', async () => {
+    mockDbHandle.value = null;
+    mockCacheState.cachedItems = { albA: { type: 'album', coverArtId: 'mf-1' } };
+
+    await refreshDownloadedMetadata({ mode: 'missing' });
+
+    expect(mockRefreshCachedArtists).not.toHaveBeenCalled();
+  });
+});
+
+describe('lyrics backfill', () => {
+  it('the full refresh queues lyrics for every downloaded song', async () => {
+    mockCacheState.cachedSongs = {
+      s1: { id: 's1', title: 'One', artist: 'A' },
+      s2: { id: 's2', title: 'Two', artist: 'B' },
+    };
+
+    await refreshDownloadedMetadata({ mode: 'all' });
+
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledTimes(1);
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledWith([
+      { id: 's1', title: 'One', artist: 'A' },
+      { id: 's2', title: 'Two', artist: 'B' },
+    ]);
+  });
+
+  it('the launch-time "missing" pass queues none', async () => {
+    mockCacheState.cachedSongs = { s1: { id: 's1', title: 'One', artist: 'A' } };
+
+    await refreshDownloadedMetadata({ mode: 'missing' });
+
+    expect(mockQueueLyricsPrefetch).not.toHaveBeenCalled();
   });
 });

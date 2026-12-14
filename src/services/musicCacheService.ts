@@ -38,7 +38,9 @@ import { checkStorageLimit } from './storageService';
 import { beginDownload, clearDownload } from './downloadSpeedTracker';
 import { isErrorDocument, isUsableAudioFile } from './downloadResponseGuard';
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
+import { queueLyricsPrefetch } from './lyricsPrefetchService';
 import { favoritesStore } from '../store/favoritesStore';
+import { cancelLyricsPrefetch } from '../store/lyricsStore';
 import { storageLimitStore } from '../store/storageLimitStore';
 import {
   musicCacheStore,
@@ -70,6 +72,8 @@ import { processingOverlayStore } from '../store/processingOverlayStore';
 import { playbackSettingsStore } from '../store/playbackSettingsStore';
 import { resolveEffectiveFormat } from '../utils/effectiveFormat';
 import { getDb } from '../store/persistence/db';
+import { kvStorage } from '../store/persistence';
+import { captureCachedArtists, refreshCachedArtists } from '../db/repository/cachedArtists';
 import { getAlbumDetail, getPlaylistDetail } from '../db/repository/details';
 import { albumIdsWithSongs } from '../db/repository/songs';
 import { countStarredSongs, listAllStarredSongs, starredItemOf } from '../db/repository/favorites';
@@ -84,6 +88,7 @@ import {
   resolveDisplayImage,
 } from './imageCacheService';
 import { coverArtForAlbum, coverArtForPlaylist } from '../utils/coverArtId';
+import { fireAndForget } from '../utils/fireAndForget';
 import { runPool } from '../utils/promisePool';
 
 /* ------------------------------------------------------------------ */
@@ -316,6 +321,27 @@ export async function deferredMusicCacheInit(): Promise<void> {
   scheduleRecalculate();
 
   await recoverStalledDownloadsAsync();
+
+  await backfillCachedArtistsOnce();
+}
+
+const CACHED_ARTISTS_BACKFILL_KEY = 'substreamer-cached-artists-backfill';
+
+/**
+ * Give downloads made before `cached_artists` existed their artist rows, once per install
+ * (logout's KV clear re-arms it). A failure leaves the flag unset, so the next launch retries.
+ */
+async function backfillCachedArtistsOnce(): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  try {
+    if ((await kvStorage.getItem(CACHED_ARTISTS_BACKFILL_KEY)) !== null) return;
+    await refreshCachedArtists(db, { all: false });
+    await kvStorage.setItem(CACHED_ARTISTS_BACKFILL_KEY, 'done');
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn('[musicCacheService] cached-artists backfill failed:', errMessage(e));
+  }
 }
 
 /** In-flight populate promise for coalescing concurrent callers. */
@@ -767,6 +793,7 @@ export function haltDownloadWorkers(): void {
   processingId++;
   isProcessing = false;
   musicCacheStore.setState({ downloadQueue: [] });
+  cancelLyricsPrefetch();
 }
 
 export async function forceRecoverDownloadsAsync(): Promise<void> {
@@ -1140,6 +1167,24 @@ async function processQueue(): Promise<void> {
   }
 }
 
+/**
+ * Record a completed download's artists in `cached_artists`, so they stay browsable offline.
+ * Ids and fallback names come from memory: the item's own rows are still in the un-awaited
+ * completion batch, so they must not be read here. Fire-and-forget; never fails the item.
+ */
+function captureDownloadArtists(
+  item: Omit<CachedItemMeta, 'songIds'>,
+  songs: readonly CachedSongMeta[],
+): void {
+  const db = getDb();
+  if (!db) return;
+  const entries = [
+    { id: item.albumMeta?.artistId, name: item.albumMeta?.artist },
+    ...songs.map((s) => ({ id: s.artistId, name: s.artist })),
+  ];
+  fireAndForget(captureCachedArtists(db, entries), 'musicCache.captureArtists');
+}
+
 function registerTrackToItem(songId: string, itemId: string): void {
   let bucket = trackToItems.get(songId);
   if (!bucket) {
@@ -1478,6 +1523,9 @@ async function downloadItem(queueItem: DownloadQueueItem, myId: number): Promise
     for (const e of edgesForCommit) {
       registerTrackToItem(e.songId, queueItem.itemId);
     }
+    captureDownloadArtists(cachedItem, songsToCommit);
+    // Lyrics for the songs this run transferred, so they show offline.
+    void queueLyricsPrefetch([...childBySongId.values()]);
   } else {
     musicCacheStore.getState().updateQueueItem(queueItem.queueId, {
       status: 'error',
@@ -2266,14 +2314,32 @@ export async function cancelDownload(queueId: string): Promise<void> {
  * Completed (cached) items are not affected.
  */
 export async function clearDownloadQueue(): Promise<void> {
-  const queue = [...musicCacheStore.getState().downloadQueue];
-  for (const item of queue) {
-    // Serial: each cancel reads its payload before dropping the row, and the resume
-    // below must not restart an item that is still being cancelled.
+  const active = await removeNotStartedQueueItems();
+  // Only an item with transfers in flight can own .tmp files, so only those go through
+  // cancelDownload (payload read + sweep). Serial, so the resume below cannot restart one.
+  for (const queueId of active) {
     // eslint-disable-next-line no-await-in-loop
-    await cancelDownload(item.queueId);
+    await cancelDownload(queueId);
   }
   resumeIfSpaceAvailable();
+}
+
+/**
+ * Remove every queue item in the current snapshot that is not downloading, in one SQL
+ * delete. Returns the ids of the snapshot's items that are downloading.
+ */
+async function removeNotStartedQueueItems(): Promise<string[]> {
+  const snapshot = musicCacheStore.getState().downloadQueue.map((q) => q.queueId);
+  // An enqueue's rows may still be parked in a batch; deleting first would let them
+  // land afterwards and bring the item back on the next hydrate.
+  await Promise.all(snapshot.map((id) => whenQueuePayloadWritten(id)));
+  const inSnapshot = new Set(snapshot);
+  const live = musicCacheStore.getState().downloadQueue.filter((q) => inSnapshot.has(q.queueId));
+  await musicCacheStore.getState().removeQueueItems(
+    live.filter((q) => q.status !== 'downloading').map((q) => q.queueId),
+  );
+  scheduleRecalculate();
+  return live.filter((q) => q.status === 'downloading').map((q) => q.queueId);
 }
 
 /**
@@ -2286,12 +2352,7 @@ export async function clearDownloadQueue(): Promise<void> {
  * clean complete row, and the untouched queued items never created rows at all.
  */
 export async function clearQueuedDownloads(): Promise<void> {
-  const queue = [...musicCacheStore.getState().downloadQueue];
-  for (const item of queue) {
-    if (item.status === 'downloading') continue;
-    // eslint-disable-next-line no-await-in-loop
-    await cancelDownload(item.queueId);
-  }
+  await removeNotStartedQueueItems();
 }
 
 /**
@@ -2299,6 +2360,7 @@ export async function clearQueuedDownloads(): Promise<void> {
  * number of bytes freed.
  */
 export async function clearMusicCache(): Promise<number> {
+  cancelLyricsPrefetch();
   const dir = ensureCacheDir();
   const freedBytes = await getDirectorySizeAsync(dir.uri);
 

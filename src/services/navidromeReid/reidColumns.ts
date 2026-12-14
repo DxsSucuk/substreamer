@@ -33,6 +33,9 @@ export const REID_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   cached_playlists: ['item_id', 'cover_art'],
   cached_item_songs: ['item_id', 'song_id'],
 
+  // The artists of downloaded music.
+  cached_artists: ['artist_id', 'cover_art'],
+
   // Listening history. `id` on both parents is a local synthetic key — see NEVER_REKEY.
   scrobble_events: ['song_id', 'album_id', 'artist_id', 'parent', 'cover_art'],
   scrobble_artists: ['artist_id'],
@@ -52,6 +55,11 @@ export const REID_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   // User-authored corrections, which have no server copy at all.
   mbid_overrides: ['entity_id'],
   scrobble_exclusions: ['entity_id'],
+
+  // Stored lyrics and the download prefetch's "none found" markers.
+  lyrics: ['song_id'],
+  lyric_lines: ['song_id'],
+  lyrics_absent: ['song_id'],
 };
 
 /** Columns that LOOK like ids and must never be rewritten, with the reason. */
@@ -141,6 +149,8 @@ export const FK_CLUSTERS: readonly (readonly ClusterMember[])[] = [
     { table: 'cached_playlists' },
     { table: 'cached_item_songs', only: ['item_id'] },
   ],
+  // cached_artists.artist_id is the PK; nothing holds an FK to it.
+  [{ table: 'cached_artists' }],
   // The rest have no re-keyed primary key, so nothing points at them.
   [
     { table: 'scrobble_events' },
@@ -162,6 +172,9 @@ export const FK_CLUSTERS: readonly (readonly ClusterMember[])[] = [
   ],
   [{ table: 'mbid_overrides' }],
   [{ table: 'scrobble_exclusions' }],
+  // lyrics.song_id is the PK; lyric_lines holds an FK to it.
+  [{ table: 'lyrics' }, { table: 'lyric_lines' }],
+  [{ table: 'lyrics_absent' }],
 ];
 
 /**
@@ -189,6 +202,7 @@ export const ARTWORK_TOKEN_COLUMNS: Readonly<Record<string, readonly string[]>> 
   cached_albums: ['cover_art'],
   cached_playlists: ['cover_art'],
   cached_items: ['cover_art_id'],
+  cached_artists: ['cover_art'],
   scrobble_events: ['cover_art'],
   pending_scrobble_events: ['cover_art'],
   queue_snapshot_songs: ['cover_art'],

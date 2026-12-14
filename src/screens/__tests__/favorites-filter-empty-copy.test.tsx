@@ -21,6 +21,7 @@ interface EmptyCopy {
   emptyMessage?: string;
   emptySubtitle?: string;
   emptyIcon?: string;
+  downloadedOnly?: boolean;
 }
 const songRenders: EmptyCopy[] = [];
 const albumRenders: EmptyCopy[] = [];
@@ -159,17 +160,16 @@ describe('FavoritesScreen — albums segment empty copy', () => {
   });
 });
 
-/** Artists needed NO change: the Downloaded chip replaces the whole segment with the
- *  "can't be downloaded" placeholder, so the only state left is a genuine absence of
- *  starred artists. This suite is the guard that the fix did not disturb either. */
+/** Artists follow the albums rule: under the Downloaded chip the list is narrowed to the
+ *  downloaded artists, so an empty list there is the filter's doing. */
 describe('FavoritesScreen — artists segment empty copy', () => {
-  it('keeps the "artists cannot be downloaded" placeholder under the Downloaded chip', async () => {
+  it('says the FILTER emptied it when the Downloaded chip is on', async () => {
     filterBarStore.setState({ downloadedOnly: true });
     const r = render(<FavoritesScreen />);
     showArtists(r);
-    await waitFor(() => expect(r.queryByText("Artists can't be downloaded")).not.toBeNull());
-    expect(r.getByText('Turn off the Downloaded filter to browse artists')).toBeTruthy();
-    expect(r.queryByText('Nothing matches your filters')).toBeNull();
+    await waitFor(() => expect(lastArtist().emptyMessage).toBe('Nothing matches your filters'));
+    expect(lastArtist().emptySubtitle).toBe('Try adjusting your filters, or pull to refresh');
+    expect(lastArtist().downloadedOnly).toBe(true);
   });
 
   it('keeps the "star some artists" copy when no filter is on', async () => {
@@ -179,5 +179,14 @@ describe('FavoritesScreen — artists segment empty copy', () => {
     expect(lastArtist().emptySubtitle).toBe(
       'Star artists you love and they will appear here, or check your filters',
     );
+    expect(lastArtist().downloadedOnly).toBe(false);
+  });
+
+  it('keeps the Downloaded chip on the Artists segment', async () => {
+    filterBarStore.setState({ hideDownloaded: true });
+    const r = render(<FavoritesScreen />);
+    showArtists(r);
+    await waitFor(() => expect(lastArtist()).toBeDefined());
+    expect(filterBarStore.getState().hideDownloaded).toBe(false);
   });
 });

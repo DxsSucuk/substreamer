@@ -13,10 +13,11 @@ jest.mock('../persistence/musicCacheTables', () => ({
   // care about the disagreement override it.
   insertDownloadQueueItem: jest.fn(async (row: { queuePosition: number }) => row.queuePosition),
   removeDownloadQueueItem: jest.fn(),
+  removeDownloadQueueItems: jest.fn(async () => undefined),
   updateDownloadQueueItem: jest.fn(),
   reorderDownloadQueue: jest.fn(),
-  markDownloadComplete: jest.fn(),
-  upsertCachedItem: jest.fn(),
+  markDownloadComplete: jest.fn(async () => undefined),
+  upsertCachedItem: jest.fn(async () => undefined),
   deleteCachedItem: jest.fn(),
   upsertCachedSong: jest.fn(),
   updateCachedSongBytes: jest.fn(async () => {}),
@@ -49,6 +50,7 @@ import {
   orphanSongIfUnreferencedAsync,
   removeCachedItemSong,
   removeDownloadQueueItem,
+  removeDownloadQueueItems,
   reorderCachedItemSongs,
   reorderDownloadQueue,
   updateDownloadQueueItem,
@@ -77,6 +79,7 @@ const mockHydrateCachedItemsAsync = hydrateCachedItemsAsync as jest.Mock;
 const mockHydrateDownloadQueueAsync = hydrateDownloadQueueAsync as jest.Mock;
 const mockInsertDownloadQueueItem = insertDownloadQueueItem as jest.Mock;
 const mockRemoveDownloadQueueItem = removeDownloadQueueItem as jest.Mock;
+const mockRemoveDownloadQueueItems = removeDownloadQueueItems as jest.Mock;
 const mockUpdateDownloadQueueItem = updateDownloadQueueItem as jest.Mock;
 const mockReorderDownloadQueue = reorderDownloadQueue as jest.Mock;
 const mockMarkDownloadComplete = markDownloadComplete as jest.Mock;
@@ -1591,6 +1594,8 @@ describe('revision', () => {
 
   it('does NOT bump when removeCachedItemSong is given an out-of-range position', async () => {
     musicCacheStore.getState().upsertCachedItem(makeItem('a', ['s1']), ['s1']);
+    // Let the setup write's trailing bump land first.
+    await new Promise((resolve) => setImmediate(resolve));
     const before = revision();
     await musicCacheStore.getState().removeCachedItemSong('a', 99);
     expect(revision()).toBe(before);
@@ -1604,5 +1609,87 @@ describe('revision', () => {
       { completedSongs: 1 },
     );
     expect(revision()).toBe(before);
+  });
+});
+
+describe('removeQueueItems', () => {
+  const queueItem = (queueId: string, queuePosition: number) => ({
+    queueId,
+    itemId: `album-${queueId}`,
+    type: 'album' as const,
+    name: queueId,
+    status: 'queued' as const,
+    totalSongs: 1,
+    completedSongs: 0,
+    addedAt: queuePosition,
+    queuePosition,
+  });
+
+  it('deletes the listed rows in one call and drops only them from the mirror', async () => {
+    musicCacheStore.setState({
+      downloadQueue: [queueItem('q-1', 1), queueItem('q-2', 2), queueItem('q-3', 3)],
+    } as never);
+
+    await musicCacheStore.getState().removeQueueItems(['q-1', 'q-3']);
+
+    expect(mockRemoveDownloadQueueItems).toHaveBeenCalledTimes(1);
+    expect(mockRemoveDownloadQueueItems).toHaveBeenCalledWith(['q-1', 'q-3']);
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.queueId)).toEqual(['q-2']);
+  });
+
+  it('filters the mirror before the delete settles', () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-1', 1)] } as never);
+
+    void musicCacheStore.getState().removeQueueItems(['q-1']);
+
+    expect(musicCacheStore.getState().downloadQueue).toEqual([]);
+  });
+
+  it('does nothing for an empty list', async () => {
+    await musicCacheStore.getState().removeQueueItems([]);
+
+    expect(mockRemoveDownloadQueueItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('revision after the deferred row write', () => {
+  const tables = () =>
+    jest.requireMock('../persistence/musicCacheTables') as {
+      markDownloadComplete: jest.Mock;
+      upsertCachedItem: jest.Mock;
+    };
+
+  it('bumps again once markItemComplete\'s write has landed', async () => {
+    let land!: () => void;
+    tables().markDownloadComplete.mockImplementationOnce(
+      () => new Promise<void>((r) => { land = r; }),
+    );
+    musicCacheStore
+      .getState()
+      .markItemComplete('q1', makeItem('a', ['s1']), [makeSong('s1')], [
+        { songId: 's1', position: 1 },
+      ]);
+    const afterAction = revision();
+
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(revision()).toBe(afterAction + 1);
+  });
+
+  it('bumps again once upsertCachedItem\'s write has landed', async () => {
+    let land!: () => void;
+    tables().upsertCachedItem.mockImplementationOnce(
+      () => new Promise<void>((r) => { land = r; }),
+    );
+    musicCacheStore.getState().upsertCachedItem(makeItem('a', ['s1']), ['s1']);
+    const afterAction = revision();
+
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(revision()).toBe(afterAction + 1);
   });
 });

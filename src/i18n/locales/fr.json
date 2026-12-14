@@ -522,7 +522,6 @@
   "streak": "Série",
   "listenToSeeStats": "Écoutez de la musique pour voir vos statistiques ici",
   "notAvailableOffline": "Non disponible hors ligne",
-  "artistsNotAvailableOffline": "Les artistes ne sont pas disponibles en mode hors ligne",
   "songDownloads": "Téléchargements de morceaux",
   "songCount_one": "{{count}} morceau",
   "songCount_few": "{{count}} morceaux",

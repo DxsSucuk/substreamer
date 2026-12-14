@@ -91,15 +91,30 @@ describe('PlayerTabBar', () => {
     }
   });
 
-  it('hides info and lyrics tabs in offline mode', () => {
+  it('offline shows info and hides lyrics when none are stored', () => {
     const { queryByLabelText, getByLabelText } = render(
       <PlayerTabBar activeTab="player" onSelect={jest.fn()} colors={COLORS} offlineMode={true} />,
     );
 
     expect(getByLabelText('Now Playing')).toBeTruthy();
     expect(getByLabelText('Queue')).toBeTruthy();
-    expect(queryByLabelText('Album Info')).toBeNull();
+    expect(getByLabelText('Album Info')).toBeTruthy();
     expect(queryByLabelText('Lyrics')).toBeNull();
+  });
+
+  it('offline shows lyrics when they are stored', () => {
+    const { getByLabelText } = render(
+      <PlayerTabBar
+        activeTab="player"
+        onSelect={jest.fn()}
+        colors={COLORS}
+        offlineMode={true}
+        hasLyrics={true}
+      />,
+    );
+
+    expect(getByLabelText('Album Info')).toBeTruthy();
+    expect(getByLabelText('Lyrics')).toBeTruthy();
   });
 
   it('shows all tabs when not in offline mode', () => {
@@ -111,6 +126,23 @@ describe('PlayerTabBar', () => {
     expect(getByLabelText('Queue')).toBeTruthy();
     expect(getByLabelText('Album Info')).toBeTruthy();
     expect(getByLabelText('Lyrics')).toBeTruthy();
+  });
+
+  it('dims a tab while it is pressed', () => {
+    const { UNSAFE_root } = render(
+      <PlayerTabBar activeTab="player" onSelect={jest.fn()} colors={COLORS} />,
+    );
+
+    // The Pressables themselves, which still hold the style callback.
+    const tabs = UNSAFE_root.findAll(
+      (node) => node.props.accessibilityRole === 'tab' && typeof node.props.style === 'function',
+    );
+    expect(tabs).toHaveLength(4);
+    for (const tab of tabs) {
+      const style = tab.props.style as (state: { pressed: boolean }) => unknown[];
+      expect(style({ pressed: true })).toContainEqual({ opacity: 0.6 });
+      expect(style({ pressed: false })).not.toContainEqual({ opacity: 0.6 });
+    }
   });
 
   it('sets accessibility roles and states', () => {

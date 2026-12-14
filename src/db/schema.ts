@@ -685,6 +685,14 @@ export const lyricLines = sqliteTable(
   (t) => ({ pk: primaryKey({ columns: [t.songId, t.pos] }) }),
 );
 
+/** Songs the download prefetch asked about and the server answered with no lyrics, so a
+ *  later Refresh does not ask again. Read only by that prefetch; the player still asks.
+ *  No FK to `songs`, like `lyrics`. */
+export const lyricsAbsent = sqliteTable('lyrics_absent', {
+  songId: text('song_id').primaryKey(),
+  checkedAt: integer('checked_at').notNull(),
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Album children
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1570,7 +1578,10 @@ export const cachedSongs = sqliteTable(
     rawJson: text('raw_json'),
     metaV: integer('meta_v'),
   },
-  (t) => ({ albumIdx: index('idx_cached_songs_album_id').on(t.albumId) }),
+  (t) => ({
+    albumIdx: index('idx_cached_songs_album_id').on(t.albumId),
+    artistIdx: index('idx_cached_songs_artist_id').on(t.artistId),
+  }),
 );
 
 // Child's multi-valued fields, mirroring the library's song child tables. Written
@@ -1669,40 +1680,44 @@ export const cachedItems = sqliteTable('cached_items', {
  * union would leave 40-odd permanently-NULL columns and force everything nullable.
  * Mirrors the `artists` + `artist_info` pattern.
  */
-export const cachedAlbums = sqliteTable('cached_albums', {
-  itemId: text('item_id')
-    .primaryKey()
-    .references(() => cachedItems.itemId, { onDelete: 'cascade' }),
-  artistId: text('artist_id'),
-  name: text('name'),
-  artist: text('artist'),
-  displayArtist: text('display_artist'),
-  coverArt: text('cover_art'),
-  songCount: integer('song_count'),
-  duration: integer('duration'),
-  playCount: integer('play_count'),
-  created: integer('created'),
-  starred: integer('starred'),
-  year: integer('year'),
-  genre: text('genre'),
-  played: text('played'),
-  userRating: integer('user_rating'),
-  version: text('version'),
-  musicBrainzId: text('music_brainz_id'),
-  sortName: text('sort_name'),
-  // Mirror the `albums` columns of the same name, written from the same metadata
-  // through `db/sortKeys`, so the Downloaded filter orders in SQL exactly as browse does.
-  sortTitle: text('sort_title'),
-  sortArtist: text('sort_artist'),
-  isCompilation: integer('is_compilation', { mode: 'boolean' }),
-  explicitStatus: text('explicit_status'),
-  originalReleaseYear: integer('original_release_year'),
-  originalReleaseMonth: integer('original_release_month'),
-  originalReleaseDay: integer('original_release_day'),
-  releaseYear: integer('release_year'),
-  releaseMonth: integer('release_month'),
-  releaseDay: integer('release_day'),
-});
+export const cachedAlbums = sqliteTable(
+  'cached_albums',
+  {
+    itemId: text('item_id')
+      .primaryKey()
+      .references(() => cachedItems.itemId, { onDelete: 'cascade' }),
+    artistId: text('artist_id'),
+    name: text('name'),
+    artist: text('artist'),
+    displayArtist: text('display_artist'),
+    coverArt: text('cover_art'),
+    songCount: integer('song_count'),
+    duration: integer('duration'),
+    playCount: integer('play_count'),
+    created: integer('created'),
+    starred: integer('starred'),
+    year: integer('year'),
+    genre: text('genre'),
+    played: text('played'),
+    userRating: integer('user_rating'),
+    version: text('version'),
+    musicBrainzId: text('music_brainz_id'),
+    sortName: text('sort_name'),
+    // Mirror the `albums` columns of the same name, written from the same metadata
+    // through `db/sortKeys`, so the Downloaded filter orders in SQL exactly as browse does.
+    sortTitle: text('sort_title'),
+    sortArtist: text('sort_artist'),
+    isCompilation: integer('is_compilation', { mode: 'boolean' }),
+    explicitStatus: text('explicit_status'),
+    originalReleaseYear: integer('original_release_year'),
+    originalReleaseMonth: integer('original_release_month'),
+    originalReleaseDay: integer('original_release_day'),
+    releaseYear: integer('release_year'),
+    releaseMonth: integer('release_month'),
+    releaseDay: integer('release_day'),
+  },
+  (t) => ({ artistIdx: index('idx_cached_albums_artist_id').on(t.artistId) }),
+);
 
 export const cachedPlaylists = sqliteTable('cached_playlists', {
   itemId: text('item_id')
@@ -1739,6 +1754,24 @@ export const cachedItemSongs = sqliteTable(
     songIdx: index('idx_cached_item_songs_song_id').on(t.songId),
     itemSongIdx: uniqueIndex('idx_cached_item_songs_item_song').on(t.itemId, t.songId),
   }),
+);
+
+/**
+ * The artists of downloaded music, captured at download time so an artist stays
+ * browsable offline when the library has no row for it. Reads prefer the `artists` row
+ * and fall back to this one. No FK: an artist need not be in the library.
+ */
+export const cachedArtists = sqliteTable(
+  'cached_artists',
+  {
+    artistId: text('artist_id').primaryKey(),
+    name: text('name'),
+    sortName: text('sort_name'),
+    sortTitle: text('sort_title'),
+    coverArt: text('cover_art'),
+    biography: text('biography'),
+  },
+  (t) => ({ sortIdx: index('idx_cached_artists_sort').on(t.sortTitle, t.artistId) }),
 );
 
 /** Persistent music download queue. */

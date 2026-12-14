@@ -17,6 +17,7 @@ import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } fr
 type DownloadStatus = 'none' | 'queued' | 'downloading' | 'partial' | 'complete';
 
 let mockCachedItems: Record<string, { type: string; songIds: string[] }> = {};
+let mockCachedSongs: Record<string, object> = {};
 let mockDownloadQueue: { queueId: string; itemId: string }[] = [];
 let mockOfflineMode = false;
 let mockDownloadStatus: Record<string, DownloadStatus> = {};
@@ -177,7 +178,11 @@ jest.mock('../../services/serverCapabilityService', () => ({
 }));
 
 jest.mock('../../store/musicCacheStore', () => {
-  const state = () => ({ cachedItems: mockCachedItems, downloadQueue: mockDownloadQueue });
+  const state = () => ({
+    cachedItems: mockCachedItems,
+    cachedSongs: mockCachedSongs,
+    downloadQueue: mockDownloadQueue,
+  });
   return {
     musicCacheStore: Object.assign(
       (sel: (s: ReturnType<typeof state>) => unknown) => sel(state()),
@@ -356,6 +361,7 @@ const sheetClosed = () => expect(screen.queryByTestId('bottom-sheet')).toBeNull(
 beforeEach(() => {
   jest.clearAllMocks();
   mockCachedItems = {};
+  mockCachedSongs = {};
   mockDownloadQueue = [];
   mockOfflineMode = false;
   mockDownloadStatus = {};
@@ -426,6 +432,7 @@ describe('MoreOptionsSheet — options per entity (online, default source)', () 
       'Save Top Songs Playlist',
       'Play Similar Artists',
       'Play More by This Artist',
+      'Add to Queue',
       'Set MusicBrainz ID',
       'Exclude from Scrobbling',
     ]);
@@ -459,6 +466,29 @@ describe('MoreOptionsSheet — options in offline mode', () => {
     expect(screen.queryByText('Go to Album')).toBeNull();
   });
 
+  it('song offers Go to Artist when the song is downloaded', () => {
+    mockCachedSongs = { s1: {} };
+    open(songEntity);
+    expect(screen.queryByText('Go to Artist')).toBeTruthy();
+  });
+
+  it('album offers Go to Artist when the album is downloaded', () => {
+    mockCachedItems = { al1: { type: 'album', songIds: ['s1'] } };
+    open(albumEntity);
+    expect(screen.queryByText('Go to Artist')).toBeTruthy();
+  });
+
+  it('Go to Artist stays hidden for music that is not downloaded', () => {
+    // Another song and another album are on disk; these two are not.
+    mockCachedSongs = { s2: {} };
+    mockCachedItems = { al2: { type: 'album', songIds: ['s2'] } };
+    open(songEntity);
+    expect(screen.queryByText('Go to Artist')).toBeNull();
+    screen.unmount();
+    open(albumEntity);
+    expect(screen.queryByText('Go to Artist')).toBeNull();
+  });
+
   it('album', () => {
     open(albumEntity);
     expect(shownOptions()).toEqual([
@@ -473,7 +503,12 @@ describe('MoreOptionsSheet — options in offline mode', () => {
 
   it('artist', () => {
     open(artistEntity);
-    expect(shownOptions()).toEqual(['Play More by This Artist', 'Set MusicBrainz ID', 'Exclude from Scrobbling']);
+    expect(shownOptions()).toEqual([
+      'Play More by This Artist',
+      'Add to Queue',
+      'Set MusicBrainz ID',
+      'Exclude from Scrobbling',
+    ]);
   });
 
   it('playlist', () => {

@@ -33,6 +33,7 @@ import {
   markDownloadComplete,
   removeCachedItemSong as removeCachedItemSongRow,
   removeDownloadQueueItem,
+  removeDownloadQueueItems,
   reorderCachedItemSongs as reorderCachedItemSongsRow,
   reorderDownloadQueue,
   updateCachedSongBytes,
@@ -162,6 +163,8 @@ export interface MusicCacheState {
    */
   enqueueTopUp: (draft: DownloadQueueDraft, songs: readonly Child[]) => void;
   removeFromQueue: (queueId: string) => void;
+  /** Bulk removal: one SQL delete, then the mirror. Resolves when the delete settled. */
+  removeQueueItems: (queueIds: readonly string[]) => Promise<void>;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   updateQueueItem: (
     queueId: string,
@@ -440,6 +443,14 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
     set((state) => ({ downloadQueue: dropFromQueueMirror(state.downloadQueue, queueId) }));
   },
 
+  removeQueueItems: (queueIds) => {
+    if (queueIds.length === 0) return Promise.resolve();
+    const written = removeDownloadQueueItems(queueIds);
+    const removed = new Set(queueIds);
+    set((state) => ({ downloadQueue: state.downloadQueue.filter((q) => !removed.has(q.queueId)) }));
+    return written;
+  },
+
   reorderQueue: (fromIndex, toIndex) => {
     const state = get();
     const queue = state.downloadQueue;
@@ -488,7 +499,11 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
         }
       : item;
 
-    markDownloadComplete(queueId, itemToPersist, songs, edges, childBySongId);
+    // The row write is a deferred batch, so a list re-reading on the bump below can run
+    // before it lands. Bump once more after it has (the write never rejects).
+    void markDownloadComplete(queueId, itemToPersist, songs, edges, childBySongId).then(() =>
+      set((state) => bumped(state, {})),
+    );
 
     // New songIds from this run, in caller-supplied position order.
     const newSongIdsInOrder = [...edges]
@@ -523,8 +538,9 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
 
   upsertCachedItem: (item, songIds) => {
     // Optimistic-persist: fire the async row write; in-memory set() below is the
-    // source of truth for the UI and self-heals on next hydrate.
-    void upsertCachedItemRow(item);
+    // source of truth for the UI and self-heals on next hydrate. The trailing bump lets
+    // SQL-backed lists re-read once the deferred batch has landed.
+    void upsertCachedItemRow(item).then(() => set((state) => bumped(state, {})));
     set((state) => {
       const existing = state.cachedItems[item.itemId];
       const nextSongIds =

@@ -522,7 +522,6 @@
   "streak": "Streak",
   "listenToSeeStats": "Listen to some music to see your stats here",
   "notAvailableOffline": "Not available offline",
-  "artistsNotAvailableOffline": "Artists are not available in offline mode",
   "songDownloads": "Song Downloads",
   "songCount_one": "{{count}} song",
   "songCount_few": "{{count}} songs",

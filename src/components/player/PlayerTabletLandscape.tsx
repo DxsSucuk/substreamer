@@ -2,7 +2,7 @@ import Ionicons from "@react-native-vector-icons/ionicons/static";
 import MaterialCommunityIcons from "@react-native-vector-icons/material-design-icons/static";
 import { FlashList } from '@shopify/flash-list';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ActivityIndicator,
@@ -140,8 +140,15 @@ export function PlayerTabletLandscape({
     entry: lyricsEntry,
     loading: lyricsLoading,
     error: lyricsError,
+    hasLyrics,
     handleRetry: handleRetryLyrics,
   } = usePlayerLyrics(trackId, currentTrack?.artist, currentTrack?.title, playerExpanded);
+
+  // Offline the Lyrics toggle exists only while lyrics are stored; leave it if it vanishes.
+  const lyricsToggleShown = !offlineMode || hasLyrics;
+  useEffect(() => {
+    if (rightPanelMode === 'lyrics' && !lyricsToggleShown) setRightPanelMode('queue');
+  }, [rightPanelMode, lyricsToggleShown]);
 
   // Measure the art area so cover art fills available height
   const [artMaxSize, setArtMaxSize] = useState(0);
@@ -556,22 +563,20 @@ export function PlayerTabletLandscape({
                       color={rightPanelMode === 'queue' ? colors.primary : colors.textSecondary}
                     />
                   </Pressable>
-                  {!offlineMode && (
-                    <Pressable
-                      onPress={() => setRightPanelMode('info')}
-                      hitSlop={8}
-                      accessibilityRole="button"
-                      accessibilityLabel={t('showAlbumInfo')}
-                      style={({ pressed }) => [styles.toggleButton, pressed && styles.pressed]}
-                    >
-                      <MaterialCommunityIcons
-                        name="information-outline"
-                        size={22}
-                        color={rightPanelMode === 'info' ? colors.primary : colors.textSecondary}
-                      />
-                    </Pressable>
-                  )}
-                  {!offlineMode && (
+                  <Pressable
+                    onPress={() => setRightPanelMode('info')}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('showAlbumInfo')}
+                    style={({ pressed }) => [styles.toggleButton, pressed && styles.pressed]}
+                  >
+                    <MaterialCommunityIcons
+                      name="information-outline"
+                      size={22}
+                      color={rightPanelMode === 'info' ? colors.primary : colors.textSecondary}
+                    />
+                  </Pressable>
+                  {lyricsToggleShown && (
                     <Pressable
                       onPress={() => setRightPanelMode('lyrics')}
                       hitSlop={8}

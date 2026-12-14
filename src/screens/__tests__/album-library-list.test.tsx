@@ -18,6 +18,7 @@ interface AlbumRender {
   emptyMessage?: string;
   emptySubtitle?: string;
   onRefresh?: () => void | Promise<void>;
+  replacesItems?: boolean;
 }
 const mockRenders: AlbumRender[] = [];
 /** Mounts, not renders: the filtered screen picks its adapter per branch, so it renders
@@ -124,6 +125,8 @@ describe('AlbumLibraryListScreen — favourites filter never flashes the empty s
     await waitFor(() => expect(latest().items).toHaveLength(1));
     expect(latest().items.map((a) => a.id)).toEqual(['star-a']);
     expect(latest().loading).toBe(false);
+    // Each re-read replaces the rows, so FlashList's scroll anchoring is off.
+    expect(latest().replacesItems).toBe(true);
   });
 
   it('reports a genuinely empty favourites set only AFTER the read completes', async () => {
@@ -187,6 +190,7 @@ describe('AlbumLibraryListScreen — downloaded filter tracks musicCacheStore.re
 
     bumpRevision();
     await waitFor(() => expect(latest().items.map((a) => a.id)).toEqual(['dl1', 'dl2']));
+    expect(latest().replacesItems).toBe(true);
   });
 
   it('keeps the rows it has on screen while the re-read is in flight', async () => {

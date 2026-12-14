@@ -134,6 +134,7 @@ export const MODEL_TABLES: readonly string[] = [
   // drop them — otherwise a colliding id on the next server shows the wrong song's words.
   'lyrics',
   'lyric_lines',
+  'lyrics_absent',
   // The home-screen album lists: ordered ids over `albums`, server-scoped for the same
   // reason favourites are. It FK-cascades from `albums` anyway, but must still be listed
   // — the allowlist fails CLOSED, so an unclassified table is never dropped.
@@ -218,6 +219,7 @@ export const KEPT_TABLES: readonly string[] = [
   'cached_albums',
   'cached_playlists',
   'cached_item_songs',
+  'cached_artists',
   'download_queue',
   'download_queue_songs',
   'download_queue_song_genres',

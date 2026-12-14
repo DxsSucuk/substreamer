@@ -14,8 +14,10 @@ import {
   type ArtistListRow,
 } from '../db/repository/artists';
 import { type Cursor } from '../db/repository/core';
+import { listDownloadedArtists } from '../db/repository/cachedArtists';
 import {
   listAllStarredArtists,
+  listStarredArtistIds,
   starredItemOf,
   starredSortKeyOf,
   type StarredItem,
@@ -24,6 +26,8 @@ import { getDb } from '../store/persistence/db';
 import { refreshArtistLibrary } from '../services/normalizedLibrarySync';
 import { syncStatusStore } from '../store/syncStatusStore';
 import { favoritesStore } from '../store/favoritesStore';
+import { layoutPreferencesStore } from '../store/layoutPreferencesStore';
+import { musicCacheStore } from '../store/musicCacheStore';
 import { type ArtistID3 } from '../services/subsonicService';
 
 const PAGE = 120;
@@ -246,11 +250,8 @@ function KeysetArtistList({
 
 /** The favourites filter reads the whole starred artist set from SQL — marked library
  *  rows plus the `favorite_artists` remainder — A–Z on the same stored `sort_title` the
- *  keyset browse orders by, so the filter cannot reorder the list.
- *
- *  There is deliberately NO downloaded branch: artists cannot be downloaded, so the
- *  Downloaded filter hides the Artists segment outright (`library.tsx`) and this
- *  component is never mounted under it. */
+ *  keyset browse orders by, so the filter cannot reorder the list. Favourites over the
+ *  Downloaded filter is `DownloadedArtistList`'s. */
 function FilteredArtistList({
   layout,
   favoritesOnly,
@@ -309,8 +310,88 @@ function FilteredArtistList({
       showAlphabetScroller
       scrollToTopTrigger={`${favoritesOnly}`}
       contentInsetTop={contentInsetTop}
-      // Only mounted under the Favourites filter (Downloaded hides the segment entirely,
-      // see `library.tsx`), so an empty result here is always the filter's doing.
+      replacesItems
+      // Only mounted under the Favourites filter, so an empty result here is always the
+      // filter's doing.
+      emptyMessage={t('noMatchesForFilters')}
+      emptySubtitle={t('tryAdjustingFilters')}
+    />
+  );
+}
+
+const downloadedArtistSortKey = (r: ArtistListRow): string => r.sort_title ?? '';
+
+/** The Downloaded filter: the artists of the music on disk, read whole from SQL (bounded by
+ *  the downloads) A–Z on `sort_title`, like the keyset browse. Under Favourites as well,
+ *  narrowed to the starred set. */
+function DownloadedArtistList({
+  layout,
+  favoritesOnly,
+  contentInsetTop,
+}: {
+  layout: ArtistLayout;
+  favoritesOnly: boolean;
+  contentInsetTop: number;
+}) {
+  const { t } = useTranslation();
+  // `revision` is the download tables' change signal: SQL has no Zustand subscription.
+  const revision = musicCacheStore((s) => s.revision);
+  const version = favoritesStore((s) => s.version);
+  const includePartial = layoutPreferencesStore((s) => s.includePartialInDownloadedFilter);
+
+  const [rows, setRows] = useState<ArtistListRow[]>([]);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  // `revision` and `version` reach the effect only through this key.
+  const loadKey = `${includePartial}:${revision}:${favoritesOnly ? version : '-'}`;
+  // DERIVED, not seeded — see the note in `album-library-list.tsx`.
+  const loading = loadedKey !== loadKey;
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const db = getDb();
+      let list: ArtistListRow[] = [];
+      if (db) {
+        list = await listDownloadedArtists(db, includePartial);
+        if (favoritesOnly) {
+          const starred = await listStarredArtistIds(db);
+          list = list.filter((r) => starred.has(r.id));
+        }
+      }
+      if (alive) {
+        setRows(list);
+        setLoadedKey(loadKey);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [includePartial, favoritesOnly, loadKey]);
+
+  const [refreshing, setRefreshing] = useState(false);
+  // The source of the view: starred artists come from `getStarred2`, downloaded ones are
+  // filtered from the artist library.
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await onPullToRefresh(favoritesOnly ? 'favorites' : 'artists');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [favoritesOnly]);
+
+  return (
+    <ArtistListView
+      items={rows}
+      toArtist={artistListRowToArtistID3}
+      sortKeyOf={downloadedArtistSortKey}
+      layout={layout}
+      loading={loading}
+      onRefresh={handleRefresh}
+      refreshing={refreshing}
+      showAlphabetScroller
+      scrollToTopTrigger={`downloaded:${favoritesOnly}`}
+      contentInsetTop={contentInsetTop}
+      replacesItems
       emptyMessage={t('noMatchesForFilters')}
       emptySubtitle={t('tryAdjustingFilters')}
     />
@@ -319,16 +400,24 @@ function FilteredArtistList({
 
 export function ArtistListScreen({
   layout = 'list',
+  downloadedOnly = false,
   favoritesOnly = false,
   contentInsetTop = 0,
 }: {
   layout?: ArtistLayout;
+  downloadedOnly?: boolean;
   favoritesOnly?: boolean;
   contentInsetTop?: number;
 }) {
   return (
     <View style={styles.container}>
-      {favoritesOnly ? (
+      {downloadedOnly ? (
+        <DownloadedArtistList
+          layout={layout}
+          favoritesOnly={favoritesOnly}
+          contentInsetTop={contentInsetTop}
+        />
+      ) : favoritesOnly ? (
         <FilteredArtistList
           layout={layout}
           favoritesOnly={favoritesOnly}

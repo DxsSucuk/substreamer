@@ -221,6 +221,17 @@ CREATE TABLE `cached_albums` (
 	FOREIGN KEY (`item_id`) REFERENCES `cached_items`(`item_id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
+CREATE INDEX `idx_cached_albums_artist_id` ON `cached_albums` (`artist_id`);--> statement-breakpoint
+CREATE TABLE `cached_artists` (
+	`artist_id` text PRIMARY KEY NOT NULL,
+	`name` text,
+	`sort_name` text,
+	`sort_title` text,
+	`cover_art` text,
+	`biography` text
+);
+--> statement-breakpoint
+CREATE INDEX `idx_cached_artists_sort` ON `cached_artists` (`sort_title`,`artist_id`);--> statement-breakpoint
 CREATE TABLE `cached_images` (
 	`cover_art_id` text NOT NULL,
 	`size` integer NOT NULL,
@@ -383,6 +394,7 @@ CREATE TABLE `cached_songs` (
 );
 --> statement-breakpoint
 CREATE INDEX `idx_cached_songs_album_id` ON `cached_songs` (`album_id`);--> statement-breakpoint
+CREATE INDEX `idx_cached_songs_artist_id` ON `cached_songs` (`artist_id`);--> statement-breakpoint
 CREATE TABLE `download_queue` (
 	`queue_id` text PRIMARY KEY NOT NULL,
 	`item_id` text NOT NULL,
@@ -750,6 +762,11 @@ CREATE TABLE `lyrics` (
 	`lang` text,
 	`offset_ms` integer,
 	`source` text
+);
+--> statement-breakpoint
+CREATE TABLE `lyrics_absent` (
+	`song_id` text PRIMARY KEY NOT NULL,
+	`checked_at` integer NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE `mbid_overrides` (

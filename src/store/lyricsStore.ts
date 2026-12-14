@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { offlineModeStore } from './offlineModeStore';
 import { clearAllLyrics, deleteLyrics, loadLyrics, saveLyrics } from './persistence/lyricsTable';
 
 import { getLyricsForTrack, type LyricsData } from '../services/subsonicService';
@@ -7,6 +8,26 @@ import { withTimeout } from '../utils/withTimeout';
 
 /** Hard budget for a single lyrics fetch (OpenSubsonic + classic fallback). */
 const FETCH_TIMEOUT_MS = 15_000;
+
+// Bumped at logout. A server fetch started before the bump must not write its result
+// into the tables the logout has just reset for the next account.
+let writeGeneration = 0;
+
+export function invalidateLyricsWrites(): void {
+  writeGeneration++;
+}
+
+// Bumped to cancel the background prefetch of downloaded songs' lyrics: a prefetch writes
+// only while the generation it was queued under is current.
+let prefetchGeneration = 0;
+
+export function cancelLyricsPrefetch(): void {
+  prefetchGeneration++;
+}
+
+export function lyricsPrefetchGeneration(): number {
+  return prefetchGeneration;
+}
 
 export type LyricsErrorKind = 'timeout' | 'error';
 
@@ -64,16 +85,21 @@ export const lyricsStore = create<LyricsState>()((set, get) => {
   /**
    * Network → row → memory. Shared by the cache-miss path and the browser's explicit
    * refresh, which differ only in whether the caches are consulted first.
+   * Offline it returns null without a request, so offline lookups read stored lyrics only.
    */
   const fetchFromServer = async (
     trackId: string,
     artist?: string,
     title?: string,
   ): Promise<LyricsData | null> => {
+    if (offlineModeStore.getState().offlineMode) return null;
+    const generation = writeGeneration;
+
     const result = await withTimeout(
       async () => getLyricsForTrack(trackId, artist, title),
       FETCH_TIMEOUT_MS,
     );
+    if (generation !== writeGeneration) return null;
 
     if (result === 'timeout') {
       setError(trackId, 'timeout');
@@ -133,6 +159,7 @@ export const lyricsStore = create<LyricsState>()((set, get) => {
     },
 
     clearLyrics: async () => {
+      cancelLyricsPrefetch();
       set({ entries: {}, loading: {}, errors: {}, revision: get().revision + 1 });
       await clearAllLyrics();
     },

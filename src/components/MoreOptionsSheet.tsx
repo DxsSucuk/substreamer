@@ -25,6 +25,7 @@ import { useTheme } from '../hooks/useTheme';
 import { tabletLayoutStore } from '../store/tabletLayoutStore';
 import {
   addAlbumToQueue,
+  addArtistToQueue,
   addPlaylistToQueue,
   addSongToQueue,
   cancelDownload,
@@ -133,6 +134,7 @@ function hasAlbumLink(entity: MoreOptionsEntity): boolean {
 }
 
 function canAddToQueue(entity: MoreOptionsEntity): boolean {
+  if (entity.type === 'artist') return !isVariousArtists(entity.item.name);
   return entity.type === 'song' || entity.type === 'album' || entity.type === 'playlist';
 }
 
@@ -405,6 +407,9 @@ export function MoreOptionsSheet() {
         case 'playlist':
           await addPlaylistToQueue(entity.item as Playlist);
           break;
+        case 'artist':
+          await addArtistToQueue(entity.item.id, entity.item.name);
+          break;
       }
     } catch {
       // Silently fail
@@ -639,7 +644,11 @@ export function MoreOptionsSheet() {
   const showRating = !offline && isRatable(entity) && (
     entity.type === 'song' || supports('albumArtistRating')
   );
-  const showArtistLink = !offline && hasArtistLink(entity);
+  // Offline the artist page shows downloads, so it is offered for downloaded music only.
+  const showArtistLink = hasArtistLink(entity) && (!offline || (
+    entity.type === 'song'
+      ? entity.item.id in musicCacheStore.getState().cachedSongs
+      : entity.item.id in musicCacheStore.getState().cachedItems));
   const showAlbumLink = hasAlbumLink(entity) &&
     (!offline || (entity.type === 'song' && entity.item.albumId != null &&
       entity.item.albumId in musicCacheStore.getState().cachedItems));

@@ -522,7 +522,6 @@
   "streak": "連続日数",
   "listenToSeeStats": "曲を再生すると、ここに統計情報が表示されます",
   "notAvailableOffline": "オフラインでの再生不可",
-  "artistsNotAvailableOffline": "アーティストはオフラインモードでは再生できません",
   "songDownloads": "曲のダウンロード",
   "songCount_one": "{{count}}曲",
   "songCount_few": "{{count}}曲",

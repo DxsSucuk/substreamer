@@ -49,7 +49,14 @@ import {
   type ArtistInfoRow,
   type ArtistTopSongsRow,
 } from '../db/repository/details';
-import { getDb } from '../store/persistence/db';
+import {
+  downloadedSongIdsAmong,
+  getCachedArtistBio,
+  getDownloadedArtistBase,
+  getDownloadedArtistSongs,
+} from '../db/repository/cachedArtists';
+import { downloadedSongRowToChild } from '../db/repository/downloads';
+import { getDb, type InternalDb } from '../store/persistence/db';
 
 import { getOverride, mbidOverrideStore } from '../store/mbidOverrideStore';
 import { layoutPreferencesStore } from '../store/layoutPreferencesStore';
@@ -185,6 +192,24 @@ interface ArtistFetchOpts {
   force?: boolean;
 }
 
+const includePartial = (): boolean =>
+  layoutPreferencesStore.getState().includePartialInDownloadedFilter;
+
+/**
+ * Offline artist base: the library artist when there is one, with its albums narrowed to the
+ * downloaded ones; else the artist as the downloads know it. Null when neither has it.
+ */
+export async function getOfflineArtistBase(id: string): Promise<ArtistBase | null> {
+  const db = getDb();
+  if (!db) return null;
+  const [lib, downloaded] = await Promise.all([
+    getArtistBase(db, id),
+    getDownloadedArtistBase(db, id, includePartial()),
+  ]);
+  if (!lib) return downloaded;
+  return { artist: lib.artist, albums: downloaded?.albums ?? [] };
+}
+
 /**
  * Base artist: the row + its albums. Local-first; `force` refetches.
  * Every other artist fetcher goes through this first — FKs are enforced, so the component
@@ -195,7 +220,7 @@ export function fetchArtistBase(id: string, opts?: ArtistFetchOpts): Promise<Art
   return singleFlight(`base:${id}`, strengthOf(opts), async () => {
     const db = getDb();
     const local = async (): Promise<ArtistBase | null> => (db ? getArtistBase(db, id) : null);
-    if (offlineModeStore.getState().offlineMode) return local();
+    if (offlineModeStore.getState().offlineMode) return getOfflineArtistBase(id);
     if (!opts?.force) {
       const cached = await local();
       if (cached) return cached;
@@ -300,7 +325,7 @@ export function fetchArtistTopSongs(
       if (row.listLength !== size || row.songs.length !== row.songCount) return null;
       return row;
     };
-    if (offlineModeStore.getState().offlineMode) return db ? getArtistTopSongsRow(db, id) : null;
+    if (offlineModeStore.getState().offlineMode) return db ? offlineTopSongs(db, id, size) : null;
     if (!opts?.force) {
       const cached = await local();
       if (cached) return cached;
@@ -333,6 +358,35 @@ export function fetchArtistTopSongs(
 }
 
 /**
+ * Offline top songs: the stored top-songs list narrowed to downloaded songs, in its order.
+ * With no stored list, or none of it downloaded, the artist's downloaded songs instead.
+ */
+async function offlineTopSongs(
+  db: InternalDb,
+  id: string,
+  size: number,
+): Promise<ArtistTopSongsRow> {
+  const partial = includePartial();
+  const row = await getArtistTopSongsRow(db, id);
+  if (row) {
+    const onDisk = await downloadedSongIdsAmong(db, row.songs.map((sg) => sg.id), partial);
+    const songs = row.songs.filter((sg) => onDisk.has(sg.id));
+    if (songs.length > 0) return { ...row, songs, songCount: songs.length };
+  }
+  const songs = (await getDownloadedArtistSongs(db, id, size, partial)).map(downloadedSongRowToChild);
+  return { songs, retrievedAt: 0, listLength: size, songCount: songs.length };
+}
+
+/** Offline bio: the stored one, else the one captured with the artist's downloads. */
+async function offlineBio(db: InternalDb, id: string): Promise<ArtistBioRow | null> {
+  const row = await getArtistBioRow(db, id);
+  if (row?.biography) return row;
+  const captured = await getCachedArtistBio(db, id);
+  if (!captured) return row;
+  return { biography: captured, resolvedMbid: row?.resolvedMbid ?? null, checkedAt: row?.checkedAt ?? null };
+}
+
+/**
  * The RESOLVED biography: server bio if this server has one, else MusicBrainz. Sole writer
  * of `artist_bio`.
  *
@@ -350,7 +404,7 @@ export function fetchArtistBio(
     const reresolve = opts?.reresolve === true;
     const force = reresolve || opts?.force === true;
     const local = async (): Promise<ArtistBioRow | null> => (db ? getArtistBioRow(db, id) : null);
-    if (offlineModeStore.getState().offlineMode) return local();
+    if (offlineModeStore.getState().offlineMode) return db ? offlineBio(db, id) : null;
 
     if (!force) {
       const cached = await local();

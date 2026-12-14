@@ -16,6 +16,7 @@ import {
   type AlbumInfoEntry,
   type AlbumInfoErrorKind,
 } from '../store/albumInfoStore';
+import { offlineModeStore } from '../store/offlineModeStore';
 import { minDelay } from '../utils/stringHelpers';
 
 export interface UsePlayerAlbumInfoOptions {
@@ -44,6 +45,7 @@ export function usePlayerAlbumInfo(
   options: UsePlayerAlbumInfoOptions = {},
 ): PlayerAlbumInfoResult {
   const enabled = options.enabled ?? true;
+  const offline = offlineModeStore((s) => s.offlineMode);
 
   const entry = albumInfoStore((s) => (albumId ? s.entries[albumId] : undefined));
   const loading = albumInfoStore((s) => (albumId ? (s.loading[albumId] ?? false) : false));
@@ -55,38 +57,36 @@ export function usePlayerAlbumInfo(
   useEffect(() => {
     if (!enabled) return;
     if (!albumId || entry || loading) return;
-    if (fetchAttemptedRef.current === albumId) return;
-    fetchAttemptedRef.current = albumId;
+    // Offline attempts are keyed apart, so reconnecting gets one network attempt.
+    const attemptKey = offline ? `${albumId}:offline` : albumId;
+    if (fetchAttemptedRef.current === attemptKey) return;
+    fetchAttemptedRef.current = attemptKey;
     // Cached info lives in `album_info` — read it first and only hit the network on a
-    // genuine miss.
+    // genuine miss. Offline it never hits the network.
     void (async () => {
       const cached = await albumInfoStore.getState().hydrateAlbumInfo(albumId);
-      if (cached) return;
+      if (cached || offlineModeStore.getState().offlineMode) return;
       await albumInfoStore.getState().fetchAlbumInfo(
         albumId,
         artist ?? undefined,
         album ?? undefined,
       );
     })();
-  }, [enabled, albumId, entry, loading, artist, album]);
+  }, [enabled, offline, albumId, entry, loading, artist, album]);
 
-  // Reset the per-album guard when the album changes.
-  useEffect(() => {
-    fetchAttemptedRef.current = null;
-  }, [albumId]);
-
+  // Retry and refresh are network-only, so both are no-ops offline.
   const handleRetry = useCallback(() => {
-    if (!albumId) return;
+    if (!albumId || offline) return;
     fetchAttemptedRef.current = null;
     albumInfoStore.getState().fetchAlbumInfo(
       albumId,
       artist ?? undefined,
       album ?? undefined,
     );
-  }, [albumId, artist, album]);
+  }, [albumId, offline, artist, album]);
 
   const handleRefresh = useCallback(async () => {
-    if (!albumId) return;
+    if (!albumId || offline) return;
     setRefreshing(true);
     const delay = minDelay();
     // Drop the cached entry so the next fetch is a fresh hit. Functional updater so the
@@ -104,7 +104,7 @@ export function usePlayerAlbumInfo(
     );
     await delay;
     setRefreshing(false);
-  }, [albumId, artist, album]);
+  }, [albumId, offline, artist, album]);
 
   return { entry, loading, error, refreshing, handleRetry, handleRefresh };
 }

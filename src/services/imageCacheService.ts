@@ -272,6 +272,17 @@ async function cachedSizesForCover(coverArtId: string): Promise<Set<number>> {
  */
 const cacheUpdateListeners = new Map<string, Set<() => void>>();
 
+// Covers whose files are being replaced at the same paths. The next notify for such a
+// cover bumps its generation, which CachedImage uses to remount and re-read the file
+// (expo-image does not reload an unchanged file:// source on Android).
+const coverGenerations = new Map<string, number>();
+const replacing = new Set<string>();
+
+/** Content generation of a cover's cached files; 0 until a file is replaced in place. */
+export function getCoverGeneration(coverArtId: string): number {
+  return coverGenerations.get(coverArtId) ?? 0;
+}
+
 /**
  * Subscribe to cache-update events for a specific coverArtId. The
  * listener fires exactly once per (download-success OR resize-success)
@@ -311,6 +322,9 @@ function notifyImageCacheUpdate(coverArtId: string): void {
   // marker so subscribed CachedImage instances re-evaluate their URI
   // choice on the next render.
   failedRemoteIds.delete(coverArtId);
+  if (replacing.delete(coverArtId)) {
+    coverGenerations.set(coverArtId, getCoverGeneration(coverArtId) + 1);
+  }
   const listeners = cacheUpdateListeners.get(coverArtId);
   if (!listeners || listeners.size === 0) return;
   for (const listener of listeners) {
@@ -476,9 +490,20 @@ function downloadedCoverArtIds(): Set<string> {
   return _dlCoverIds;
 }
 
-/** True when a coverArtId belongs to a downloaded item (never auto-purge it). */
+/** True when a coverArtId belongs to a downloaded item or a downloaded artist (never
+ *  auto-purge it). */
 function isDownloadedCover(coverArtId: string): boolean {
-  return downloadedCoverArtIds().has(coverArtId);
+  if (downloadedCoverArtIds().has(coverArtId)) return true;
+  const db = getDb();
+  if (db === null) return false;
+  try {
+    return (
+      db.getFirstSync('SELECT 1 AS one FROM cached_artists WHERE cover_art = ? LIMIT 1', [coverArtId])
+      !== undefined
+    );
+  } catch {
+    return false; // the item and song covers above are still protected
+  }
 }
 
 /**
@@ -1278,7 +1303,8 @@ export async function reportBadCache(coverArtId: string, size: number): Promise<
   logImageCache(`reportBadCache id=${coverArtId} size=${size}`);
   await deleteCachedVariant(coverArtId, size);
   if (!offlineModeStore.getState().offlineMode) {
-    void cacheAllSizes(coverArtId);
+    replacing.add(coverArtId);
+    void cacheAllSizes(coverArtId).finally(() => replacing.delete(coverArtId));
   }
 }
 
@@ -2013,6 +2039,7 @@ export async function refreshCoverArt(
 ): Promise<void> {
   logImageCache(`refreshCoverArt start source=${source} id=${coverArtId}`);
   await deleteCachedImage(coverArtId);
+  replacing.add(coverArtId);
 
   // Remove from queue/downloading so no worker races with us
   downloading.delete(coverArtId);
@@ -2024,6 +2051,7 @@ export async function refreshCoverArt(
   try {
     await downloadAndCacheImage(coverArtId);
   } finally {
+    replacing.delete(coverArtId);
     downloading.delete(coverArtId);
     scheduleAggregateRecalc();
     resolveWaiters(coverArtId);
@@ -2052,6 +2080,7 @@ async function teardownImageCacheState({ reinit }: { reinit: boolean }): Promise
   downloadQueue.length = 0;
   downloading.clear();
   failedRemoteIds.clear();
+  replacing.clear();
   for (const timer of pendingRetries.values()) clearTimeout(timer);
   pendingRetries.clear();
   retryAttempts.clear();
@@ -2409,10 +2438,12 @@ async function processOneImage(row: ImageDownloadQueueRow): Promise<void> {
   } catch {
     /* per-cover delete failure isn't fatal; download will overwrite */
   }
+  replacing.add(row.coverArtId);
 
   // Retry-once-inline, matching musicCacheService.ts:1104-1105
   let ok = await tryDownloadCover(row.coverArtId);
   if (!ok) ok = await tryDownloadCover(row.coverArtId);
+  replacing.delete(row.coverArtId);
 
   if (ok) {
     await removeImageFromQueue(row.coverArtId);
@@ -2646,6 +2677,7 @@ function snapshotDownloadedCoverArtIds(): string[] {
   const SOURCES: ReadonlyArray<readonly [string, string]> = [
     ['cached_albums', 'cover_art'],      // album mode, and the album tile itself
     ['cached_playlists', 'cover_art'],   // the playlist tile
+    ['cached_artists', 'cover_art'],     // the downloaded artist tile
     ['cached_songs', 'cover_art'],       // per-track mode
     ['cached_songs', 'cover_art_id'],    // older rows kept the token here instead
   ];

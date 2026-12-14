@@ -522,7 +522,6 @@
   "streak": "听歌天数",
   "listenToSeeStats": "聆听一些音乐来查看您在这里的统计数据",
   "notAvailableOffline": "离线不可用",
-  "artistsNotAvailableOffline": "艺术家在离线模式下不可用",
   "songDownloads": "歌曲下载",
   "songCount_one": "{{count}}首曲目",
   "songCount_few": "{{count}}首曲目",

@@ -69,6 +69,8 @@ let cachedKey: string | null = null;
 let cachedCoverArtKey: string | null = null;
 let cachedCoverArtSalt: string | null = null;
 let cachedCoverArtToken: string | null = null;
+// Bumped by clearApiCache so a digest started before the clear cannot write back old credentials.
+let coverArtAuthGeneration = 0;
 
 type LoginResult =
   | {
@@ -189,6 +191,7 @@ export function clearApiCache(): void {
   cachedCoverArtKey = null;
   cachedCoverArtSalt = null;
   cachedCoverArtToken = null;
+  coverArtAuthGeneration++;
 }
 
 /**
@@ -243,22 +246,29 @@ export async function ensureCoverArtAuth(): Promise<void> {
   const key = `${normalizeServerUrl(serverUrl)}|${username}|${legacyAuth}`;
   if (cachedCoverArtKey === key && cachedCoverArtToken) return;
 
+  // Salt and token are built in locals and published together: URL builders read them
+  // synchronously, so a half-written pair would be sent while the digest is pending.
+  const generation = coverArtAuthGeneration;
+  let salt: string | null = null;
+  let token: string;
   if (legacyAuth) {
-    cachedCoverArtSalt = null;
-    cachedCoverArtToken = 'enc:' + Array.from(password)
+    token = 'enc:' + Array.from(password)
       .map((c) => c.charCodeAt(0).toString(16).padStart(2, '0'))
       .join('');
   } else {
     const bytes = await getRandomBytesAsync(16);
-    cachedCoverArtSalt = Array.from(bytes)
+    salt = Array.from(bytes)
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    cachedCoverArtToken = await digestStringAsync(
+    token = await digestStringAsync(
       CryptoDigestAlgorithm.MD5,
-      password + cachedCoverArtSalt,
+      password + salt,
       { encoding: CryptoEncoding.HEX }
     );
   }
+  if (generation !== coverArtAuthGeneration) return ensureCoverArtAuth();
+  cachedCoverArtSalt = salt;
+  cachedCoverArtToken = token;
   cachedCoverArtKey = key;
 }
 
@@ -548,24 +558,33 @@ function classicValueToLyricsData(value: string): LyricsData | null {
   };
 }
 
+export type LyricsFetchResult =
+  | { status: 'found'; data: LyricsData }
+  | { status: 'none' }
+  | { status: 'error' };
+
 /**
  * Fetch lyrics for a track. Prefers OpenSubsonic `getLyricsBySongId` when the
  * server supports the `songLyrics` extension; falls back to the classic
- * `getLyrics` endpoint (by artist + title). Returns `null` when neither
- * source produces usable data. Errors are not classified here — the caller
- * (store) owns timeout vs error classification.
+ * `getLyrics` endpoint (by artist + title).
+ *
+ * `none` only when every endpoint tried answered without lyrics, or none applies.
+ * `error` when there is no API, or an endpoint failed and none found lyrics. A Subsonic
+ * failure envelope counts as a failure, so an error answer is never read as "no lyrics".
  */
-export async function getLyricsForTrack(
+export async function fetchLyricsForTrack(
   trackId: string,
   artist?: string,
   title?: string,
-): Promise<LyricsData | null> {
+): Promise<LyricsFetchResult> {
   const api = getApi();
-  if (!api) return null;
+  if (!api) return { status: 'error' };
+  let failed = false;
 
   if (supports('structuredLyrics')) {
     try {
       const response = await api.getLyricsBySongId({ id: trackId });
+      throwIfSubsonicFailure(response, 'getLyricsBySongId');
       // Ampache deviation: `structuredLyrics` arrives as a single object
       // (not an array) when lyrics exist. Normalise to array here so the
       // rest of the code can assume the spec-compliant shape.
@@ -581,27 +600,42 @@ export async function getLyricsForTrack(
       const picked = pickStructuredEntry(structured);
       if (picked) {
         const data = structuredToLyricsData(picked);
-        if (data) return data;
+        if (data) return { status: 'found', data };
       }
     } catch {
       // Fall through to classic fallback.
+      failed = true;
     }
   }
 
   if (artist && title) {
     try {
       const response = await api.getLyrics({ artist, title });
+      throwIfSubsonicFailure(response, 'getLyrics');
       const value = response.lyrics?.value;
       if (value && value.trim().length > 0) {
         const data = classicValueToLyricsData(value);
-        if (data) return data;
+        if (data) return { status: 'found', data };
       }
     } catch {
-      // No classic lyrics available.
+      failed = true;
     }
   }
 
-  return null;
+  return failed ? { status: 'error' } : { status: 'none' };
+}
+
+/**
+ * Lyrics for the player: the data when found, otherwise `null`. Errors are not
+ * classified here — the caller (store) owns timeout vs error classification.
+ */
+export async function getLyricsForTrack(
+  trackId: string,
+  artist?: string,
+  title?: string,
+): Promise<LyricsData | null> {
+  const result = await fetchLyricsForTrack(trackId, artist, title);
+  return result.status === 'found' ? result.data : null;
 }
 
 /**

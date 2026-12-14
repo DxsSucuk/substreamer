@@ -76,3 +76,4 @@ export const getShares = jest.fn().mockResolvedValue({ ok: false, reason: 'error
 export const createShare = jest.fn().mockResolvedValue(null);
 export const updateShare = jest.fn().mockResolvedValue(undefined);
 export const deleteShare = jest.fn().mockResolvedValue(false);
+export const fetchLyricsForTrack = jest.fn().mockResolvedValue({ status: 'error' });

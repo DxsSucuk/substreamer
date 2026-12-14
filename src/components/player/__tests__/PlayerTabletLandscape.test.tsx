@@ -229,11 +229,12 @@ jest.mock('@shopify/flash-list', () => {
 });
 
 import React from 'react';
-import { act, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { type SharedValue } from 'react-native-reanimated';
 
 import { appStateStore } from '@/store/appStateStore';
 import { lyricsStore } from '@/store/lyricsStore';
+import { offlineModeStore } from '@/store/offlineModeStore';
 import { playerStore } from '@/store/playerStore';
 import { tabletLayoutStore } from '@/store/tabletLayoutStore';
 import { type Child } from '@/services/subsonicService';
@@ -315,5 +316,69 @@ describe('PlayerTabletLandscape lyrics gate', () => {
     render(<PlayerTabletLandscape expandProgress={expandProgress} />);
 
     expect(fetchLyrics).not.toHaveBeenCalled();
+  });
+});
+
+describe('PlayerTabletLandscape offline toggles', () => {
+  const lyricsState = lyricsStore.getState() as unknown as { entries: Record<string, unknown> };
+
+  // Fully expanded, so the overlay accepts presses.
+  const expanded = { value: 1 } as SharedValue<number>;
+
+  beforeEach(() => {
+    lyricsState.entries = {};
+    offlineModeStore.setState({ offlineMode: false });
+    tabletLayoutStore.setState({ playerExpanded: true });
+  });
+
+  it('shows Info and hides Lyrics offline when none are stored', () => {
+    offlineModeStore.setState({ offlineMode: true });
+    const { getByLabelText, queryByLabelText } = render(
+      <PlayerTabletLandscape expandProgress={expanded} />,
+    );
+
+    expect(getByLabelText('Show album info')).toBeTruthy();
+    expect(queryByLabelText('Show lyrics')).toBeNull();
+  });
+
+  it('shows Lyrics offline when they are stored', () => {
+    lyricsState.entries = { 'track-1': { synced: false, lines: [], offsetMs: 0, source: 'classic' } };
+    offlineModeStore.setState({ offlineMode: true });
+    const { getByLabelText } = render(<PlayerTabletLandscape expandProgress={expanded} />);
+
+    expect(getByLabelText('Show lyrics')).toBeTruthy();
+  });
+
+  it('falls back to the queue when going offline on Lyrics with none stored', () => {
+    const { getByLabelText, queryByLabelText, queryByText, getByTestId } = render(
+      <PlayerTabletLandscape expandProgress={expanded} />,
+    );
+    act(() => {
+      fireEvent.press(getByLabelText('Show lyrics'));
+    });
+    expect(queryByText('LyricsContent')).not.toBeNull();
+
+    act(() => {
+      offlineModeStore.setState({ offlineMode: true });
+    });
+
+    expect(queryByLabelText('Show lyrics')).toBeNull();
+    expect(queryByText('LyricsContent')).toBeNull();
+    expect(getByTestId('flash-list')).toBeTruthy();
+  });
+
+  it('keeps the Info panel when going offline', () => {
+    const { getByLabelText, queryByText } = render(
+      <PlayerTabletLandscape expandProgress={expanded} />,
+    );
+    act(() => {
+      fireEvent.press(getByLabelText('Show album info'));
+    });
+
+    act(() => {
+      offlineModeStore.setState({ offlineMode: true });
+    });
+
+    expect(queryByText('AlbumInfoContent')).not.toBeNull();
   });
 });

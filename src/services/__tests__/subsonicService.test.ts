@@ -134,6 +134,126 @@ describe('getCoverArtUrl', () => {
   });
 });
 
+describe('ensureCoverArtAuth salt and token pairing', () => {
+  const crypto = jest.requireMock('expo-crypto') as {
+    getRandomBytesAsync: jest.Mock;
+    digestStringAsync: jest.Mock;
+  };
+
+  /** Each digest call stays pending until its resolver runs; the token encodes its input. */
+  function deferDigests(): Array<() => void> {
+    const resolvers: Array<() => void> = [];
+    crypto.digestStringAsync.mockImplementation(
+      (_alg: string, input: string) =>
+        new Promise<string>((resolve) => {
+          resolvers.push(() => resolve(`md5(${input})`));
+        }),
+    );
+    return resolvers;
+  }
+
+  function saltBytes(fill: number): Uint8Array {
+    return new Uint8Array(16).fill(fill);
+  }
+
+  function authParams(): URLSearchParams {
+    return new URL(getCoverArtUrl('al-1')!).searchParams;
+  }
+
+  afterEach(() => {
+    crypto.getRandomBytesAsync.mockReset().mockResolvedValue(new Uint8Array(16));
+    crypto.digestStringAsync.mockReset().mockResolvedValue('mocktoken');
+  });
+
+  it('keeps salt and token paired when two concurrent calls resolve out of order', async () => {
+    crypto.getRandomBytesAsync
+      .mockResolvedValueOnce(saltBytes(0xaa))
+      .mockResolvedValueOnce(saltBytes(0xbb));
+    const resolvers = deferDigests();
+
+    const first = ensureCoverArtAuth();
+    const second = ensureCoverArtAuth();
+    await new Promise((r) => setImmediate(r));
+    expect(resolvers).toHaveLength(2);
+
+    resolvers[1]();
+    await second;
+    resolvers[0]();
+    await first;
+
+    const params = authParams();
+    expect(params.get('t')).toBe(`md5(pass${params.get('s')})`);
+  });
+
+  it('uses the new password when the credentials change while a digest is pending', async () => {
+    crypto.getRandomBytesAsync
+      .mockResolvedValueOnce(saltBytes(0xaa))
+      .mockResolvedValueOnce(saltBytes(0xbb));
+    const resolvers = deferDigests();
+
+    const stale = ensureCoverArtAuth();
+    await new Promise((r) => setImmediate(r));
+    expect(resolvers).toHaveLength(1);
+
+    clearApiCache();
+    mockAuthStore.getState.mockReturnValue({
+      isLoggedIn: true,
+      serverUrl: 'https://music.example.com',
+      username: 'user',
+      password: 'newpass',
+      apiVersion: '1.16',
+      rehydrated: true,
+    } as any);
+    resolvers[0]();
+    await new Promise((r) => setImmediate(r));
+    expect(resolvers).toHaveLength(2);
+    resolvers[1]();
+    await stale;
+
+    const params = authParams();
+    expect(params.get('t')).toBe(`md5(newpass${params.get('s')})`);
+  });
+
+  it('does not leave the old account credentials behind for the next login', async () => {
+    const resolvers = deferDigests();
+    const pending = ensureCoverArtAuth();
+    await new Promise((r) => setImmediate(r));
+
+    clearApiCache();
+    mockAuthStore.getState.mockReturnValue({ isLoggedIn: false } as any);
+    resolvers[0]();
+    await pending;
+
+    mockAuthStore.getState.mockReturnValue({
+      isLoggedIn: true,
+      serverUrl: 'https://music.example.com',
+      username: 'other',
+      password: 'otherpass',
+      apiVersion: '1.16',
+      rehydrated: true,
+    } as any);
+    expect(getCoverArtUrl('al-1')).toBeNull();
+  });
+
+  it('builds the legacy encoded password without a salt', async () => {
+    mockAuthStore.getState.mockReturnValue({
+      isLoggedIn: true,
+      serverUrl: 'https://music.example.com',
+      username: 'user',
+      password: 'pass',
+      legacyAuth: true,
+      apiVersion: '1.16',
+      rehydrated: true,
+    } as any);
+    await ensureCoverArtAuth();
+
+    const params = authParams();
+    expect(params.get('p')).toBe('enc:70617373');
+    expect(params.get('s')).toBeNull();
+    expect(params.get('t')).toBeNull();
+  });
+});
+
 describe('getStreamUrl', () => {
   it('returns null when not logged in', async () => {
     mockAuthStore.getState.mockReturnValue({ isLoggedIn: false } as any);

@@ -64,6 +64,7 @@ let mockFkOk = true;
 let mockEmbedded = 0;
 jest.mock('../reidRekey', () => ({
   verifyDeferredForeignKeys: () => Promise.resolve(mockFkOk),
+  deleteLyricsSupersededByCanonical: record('deleteLyricsSupersededByCanonical'),
   rekeyPlainColumns: record('rekeyPlainColumns'),
   deleteSupersededRows: () => { mockCalls.push('deleteSupersededRows'); return Promise.resolve(0); },
   rekeyEmbeddedIds: () => { mockCalls.push('rekeyEmbeddedIds'); return Promise.resolve(mockEmbedded); },
@@ -227,6 +228,13 @@ describe('the pass ordering', () => {
     expect(idx('clearImageQueue')).toBeGreaterThan(-1);
     expect(idx('clearImageQueue')).toBeLessThan(idx('clearImageCache'));
     expect(idx('clearImageQueue')).toBeLessThan(idx('rekeyPlainColumns'));
+  });
+
+  it('drops lyrics the canonical id already holds before re-keying the plain columns', async () => {
+    await runNavidromeReidIfNeeded();
+    // After the re-key the old row's extra lines would already sit on the canonical song.
+    expect(idx('deleteLyricsSupersededByCanonical')).toBeGreaterThan(-1);
+    expect(idx('deleteLyricsSupersededByCanonical')).toBeLessThan(idx('rekeyPlainColumns'));
   });
 
   it('moves files only after the database is re-keyed', async () => {

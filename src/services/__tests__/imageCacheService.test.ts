@@ -332,6 +332,8 @@ import {
   listCachedImages,
   deleteCachedImage,
   refreshCoverArt,
+  reportBadCache,
+  getCoverGeneration,
   reconcileImageCache,
   repairIncompleteImages,
   prefetchCoverArt,
@@ -2493,5 +2495,84 @@ describe('reconcileImageCache — downloaded covers are re-cached, never dropped
     expect(mockDbRows.has(mockDbKey('dl-b', 150))).toBe(true);
     expect(mockResizeImageToFileAsync).toHaveBeenCalled();
     expect((getCoverArtUrl as jest.Mock).mock.calls.map((c) => c[0])).toContain('dl-b');
+  });
+});
+
+describe('cover generations — a file replaced at the same path', () => {
+  const okResponse = () => ({
+    ok: true,
+    headers: { get: () => 'image/jpeg' },
+    arrayBuffer: () => Promise.resolve(jpegBuffer(1024)),
+  });
+
+  it('does not bump on a first landing', async () => {
+    mockFetch.mockResolvedValueOnce(okResponse());
+
+    await ensureCached('gen-first');
+
+    expect(getCoverGeneration('gen-first')).toBe(0);
+  });
+
+  it('bumps exactly once when refreshCoverArt replaces the source and its variants', async () => {
+    const id = 'gen-refresh';
+    mockDirExistsMap.set(subDirName(id), true);
+    seedDbRow({ coverArtId: id, size: 600, bytes: 2500 });
+    seedDbRow({ coverArtId: id, size: 300, bytes: 2500 });
+    const listener = jest.fn();
+    const unsubscribe = subscribeImageCacheUpdate(id, listener);
+    mockFetch.mockResolvedValueOnce(okResponse());
+
+    await refreshCoverArt(id);
+
+    expect(listener.mock.calls.length).toBeGreaterThan(1);
+    expect(getCoverGeneration(id)).toBe(1);
+    unsubscribe();
+  });
+
+  it('leaves no mark when the refresh download fails', async () => {
+    const id = 'gen-refresh-fail';
+    mockFetch.mockRejectedValueOnce(new Error('network'));
+
+    await refreshCoverArt(id);
+    mockFetch.mockResolvedValueOnce(okResponse());
+    await ensureCached(id);
+
+    expect(getCoverGeneration(id)).toBe(0);
+  });
+
+  it('bumps once when reportBadCache regenerates a bad file online', async () => {
+    const id = 'gen-bad-cache';
+    mockFetch.mockResolvedValueOnce(okResponse());
+
+    await reportBadCache(id, 300);
+    await ensureCached(id);
+
+    expect(getCoverGeneration(id)).toBe(1);
+  });
+
+  it('neither marks nor bumps when reportBadCache runs offline', async () => {
+    const id = 'gen-bad-cache-offline';
+    mockOfflineMode.offlineMode = true;
+    try {
+      await reportBadCache(id, 300);
+    } finally {
+      mockOfflineMode.offlineMode = false;
+    }
+    mockFetch.mockResolvedValueOnce(okResponse());
+    await ensureCached(id);
+
+    expect(getCoverGeneration(id)).toBe(0);
+  });
+
+  it('leaves no mark when the regeneration after reportBadCache fails', async () => {
+    const id = 'gen-bad-cache-fail';
+    mockFetch.mockRejectedValueOnce(new Error('network'));
+
+    await reportBadCache(id, 300);
+    await ensureCached(id);
+    mockFetch.mockResolvedValueOnce(okResponse());
+    await ensureCached(id);
+
+    expect(getCoverGeneration(id)).toBe(0);
   });
 });

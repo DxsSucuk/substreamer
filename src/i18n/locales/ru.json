@@ -522,7 +522,6 @@
   "streak": "Серия",
   "listenToSeeStats": "Слушайте музыку, чтобы увидеть статистику здесь",
   "notAvailableOffline": "Недоступно локально",
-  "artistsNotAvailableOffline": "Исполнители не доступны в офлайн-режиме",
   "songDownloads": "Загрузки песен",
   "songCount_one": "{{count}} песня",
   "songCount_few": "{{count}} песни",

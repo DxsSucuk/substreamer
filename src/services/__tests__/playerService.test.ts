@@ -559,8 +559,35 @@ describe('offline-mode queue building', () => {
 
 describe('addToQueue', () => {
   it('does nothing for an empty array', async () => {
-    await addToQueue([]);
+    await expect(addToQueue([])).resolves.toBe(0);
     expect(mockTP.addToQueue).not.toHaveBeenCalled();
+  });
+
+  it('resolves to the number of tracks appended', async () => {
+    await playTrack(makeChild('t1'), [makeChild('t1')]);
+    await expect(addToQueue([makeChild('t2'), makeChild('t3')])).resolves.toBe(2);
+  });
+
+  it('resolves to the queue length when it started playback on an empty queue', async () => {
+    await clearQueue();
+    await expect(addToQueue([makeChild('t1'), makeChild('t2')])).resolves.toBe(2);
+  });
+
+  it('counts only the playable tracks when offline', async () => {
+    await playTrack(makeChild('t1'), [makeChild('t1')]);
+    const { getLocalTrackUri } = require('../musicCacheService');
+    (getLocalTrackUri as jest.Mock).mockImplementation((id: string) => (id === 't3' ? '/local/t3.mp3' : null));
+    mockOfflineMode.offlineMode = true;
+    await expect(addToQueue([makeChild('t2'), makeChild('t3')])).resolves.toBe(1);
+  });
+
+  it('resolves to 0 when nothing is playable', async () => {
+    await playTrack(makeChild('t1'), [makeChild('t1')]);
+    const { getLocalTrackUri } = require('../musicCacheService');
+    (getLocalTrackUri as jest.Mock).mockReturnValue(null);
+    mockOfflineMode.offlineMode = true;
+    await expect(addToQueue([makeChild('t2')])).resolves.toBe(0);
+    expect(mockToastFail).toHaveBeenCalled();
   });
 
   it('starts playback when the queue is empty', async () => {

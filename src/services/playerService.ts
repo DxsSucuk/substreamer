@@ -869,18 +869,19 @@ export async function rebuildQueueForServerSwitch(): Promise<void> {
 
 /**
  * Append one or more tracks to the end of the current queue. If the queue is
- * empty, starts playback from the first supplied track.
+ * empty, starts playback from the first supplied track. Resolves to the number
+ * of tracks that ended up in the queue (unplayable ones are filtered out).
  */
 export async function addToQueue(
   tracks: Child[],
   sourcePlaylistId?: string | null,
-): Promise<void> {
-  if (tracks.length === 0) return;
+): Promise<number> {
+  if (tracks.length === 0) return 0;
   await awaitHydration();
 
   if (currentChildQueue.length === 0) {
     await playTrack(tracks[0], tracks, sourcePlaylistId);
-    return;
+    return currentChildQueue.length;
   }
 
   await waitForTrackMapsReady();
@@ -889,7 +890,7 @@ export async function addToQueue(
   const { rnTracks, filteredQueue: playable } = await buildPlayableQueue(tracks);
   if (rnTracks.length === 0) {
     playbackToastStore.getState().fail();
-    return;
+    return 0;
   }
 
   await tp.addToQueue(rnTracks);
@@ -904,6 +905,7 @@ export async function addToQueue(
   currentChildQueue = [...currentChildQueue, ...playable];
   playerStore.getState().setQueue(currentChildQueue);
   persistQueue(currentChildQueue, playerStore.getState().currentTrackIndex ?? 0);
+  return playable.length;
 }
 
 /**

@@ -43,6 +43,7 @@ import {
   fetchArtistBio,
   fetchArtistInfo,
   fetchArtistTopSongs,
+  getOfflineArtistBase,
 } from '../services/detailFetchService';
 import { getDb } from '../store/persistence/db';
 import { getArtistBase } from '../db/repository/details';
@@ -120,8 +121,10 @@ export function ArtistDetailScreen() {
       return;
     }
     let alive = true;
+    // Offline the page shows what is on disk: only downloaded albums, and an artist known
+    // only through its downloads.
     const read = () =>
-      getArtistBase(db, id).then((d) => {
+      (offlineMode ? getOfflineArtistBase(id) : getArtistBase(db, id)).then((d) => {
         if (!alive || !d) return;
         setArtist({ ...d.artist, album: d.albums } as ArtistWithAlbumsID3);
         // Presence is the repository's rule (albums present, or a known-empty artist) —
@@ -136,12 +139,13 @@ export function ArtistDetailScreen() {
       alive = false;
       unsub();
     };
-  }, [id]);
+  }, [id, offlineMode]);
 
   // The other three parts load independently — `useDetailFetch` only calls `load` on a
   // base MISS, so routing them through it would leave them unfetched for every artist we
   // already hold. Each owns its own state and its own failure; none may set the shared
-  // `error`, which would blank a screen that has already rendered its albums.
+  // `error`, which would blank a screen that has already rendered its albums. They re-run on
+  // an offline switch, because offline top songs are the downloaded ones.
   useEffect(() => {
     if (!id) return;
     let alive = true;
@@ -164,7 +168,7 @@ export function ArtistDetailScreen() {
       .catch(() => { /* section stays absent */ })
       .finally(() => { if (alive) setTopSongsSettled(true); });
     return () => { alive = false; };
-  }, [id, refreshNonce]);
+  }, [id, refreshNonce, offlineMode]);
 
   /* ---- Header right: more options button ---- */
   useEffect(() => {
@@ -209,8 +213,8 @@ export function ArtistDetailScreen() {
       return t('artistNotFound');
     }
     setArtist({ ...base.artist, album: base.albums } as ArtistWithAlbumsID3);
-    if (isRefresh && base.artist.id) {
-      refreshCoverArt(base.artist.id, 'artist-detail-pull').catch(() => { /* non-critical */ });
+    if (isRefresh && base.artist.coverArt) {
+      refreshCoverArt(base.artist.coverArt, 'artist-detail-pull').catch(() => { /* non-critical */ });
     }
     return null;
   }, [t]);

@@ -100,6 +100,7 @@ jest.mock('../../store/layoutPreferencesStore', () => ({
 const mockOverlayShow = jest.fn();
 const mockOverlayShowSuccess = jest.fn();
 const mockOverlayShowError = jest.fn();
+const mockOverlayHide = jest.fn();
 
 jest.mock('../../store/processingOverlayStore', () => ({
   processingOverlayStore: {
@@ -107,6 +108,7 @@ jest.mock('../../store/processingOverlayStore', () => ({
       show: mockOverlayShow,
       showSuccess: mockOverlayShowSuccess,
       showError: mockOverlayShowError,
+      hide: mockOverlayHide,
     })),
   },
 }));
@@ -146,6 +148,8 @@ import {
   saveArtistTopSongsPlaylist,
   playMoreByArtist,
   playAllByArtist,
+  addArtistToQueue,
+  sortArtistSongs,
   handleDownloadSong,
   handleRemoveSongDownload,
   songItemId,
@@ -744,8 +748,8 @@ describe('playMoreByArtist', () => {
     it('plays songs from cached items matching artist name', async () => {
       seedCache(
         {
-          alb1: { itemId: 'alb1', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2', 's4', 's5'] },
-          alb2: { itemId: 'alb2', name: 'Album Two', coverArtId: 'cov2', songIds: ['s3', 's6'] },
+          alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2', 's4', 's5'] },
+          alb2: { itemId: 'alb2', type: 'album', name: 'Album Two', coverArtId: 'cov2', songIds: ['s3', 's6'] },
         },
         {
           s1: { id: 's1', title: 'Song 1', artist: 'Artist A', duration: 200, bytes: 1000 },
@@ -842,7 +846,7 @@ describe('playMoreByArtist', () => {
 
     /* The offline artist sheet must emit a full `Child`, not a narrow projection —
      * the song-details modal renders fields well beyond the playback essentials. */
-    it('carries the full downloaded metadata, with album/coverArt still from the item', async () => {
+    it('carries the full downloaded metadata, with the song\'s own album and cover', async () => {
       const cachedSongs: Record<string, any> = {
         s1: {
           id: 's1', title: 'Song 1', artist: 'Artist A', album: 'Real Album',
@@ -858,7 +862,7 @@ describe('playMoreByArtist', () => {
       for (let i = 2; i <= 5; i++) {
         cachedSongs[`s${i}`] = { id: `s${i}`, title: `Song ${i}`, artist: 'Artist A', duration: 200, bytes: 1000 };
       }
-      // A PLAYLIST download: `album` must show the playlist, not the song's own album.
+      // A PLAYLIST download: the song keeps its own album and cover, not the playlist's.
       seedCache(
         { pl1: { itemId: 'pl1', name: 'Road Trip', coverArtId: 'plcover', songIds: Object.keys(cachedSongs) } },
         cachedSongs,
@@ -879,8 +883,8 @@ describe('playMoreByArtist', () => {
       expect(song.track).toBe(3);
       expect(song.year).toBe(1991);
       // The two overrides the item still owns.
-      expect(song.album).toBe('Road Trip');
-      expect(song.coverArt).toBe('plcover');
+      expect(song.album).toBe('Real Album');
+      expect(song.coverArt).toBe('songcover');
     });
   });
 });
@@ -907,6 +911,25 @@ describe('playAllByArtist', () => {
       expect(queue.map((s: any) => s.id)).toEqual(['s2', 's3', 's1', 's4']);
       expect(firstTrack.id).toBe('s2');
       expect(mockOverlayShowSuccess).toHaveBeenCalledWith('Playing all songs by A');
+    });
+
+    it('keeps two same-year albums together', async () => {
+      mockArtistParts = { albums: [{ id: 'alb1' }, { id: 'alb2' }] };
+      mockAlbumDetails = {
+        alb1: { album: { song: [
+          { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+          { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        ] } },
+        alb2: { album: { song: [
+          { id: 'b1', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+          { id: 'b2', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        ] } },
+      };
+
+      await playAllByArtist('ar1', 'A', false);
+
+      const [, queue] = mockPlayTrack.mock.calls[0];
+      expect(queue.map((s: any) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
     });
 
     it('does not cap queue length', async () => {
@@ -1113,5 +1136,149 @@ describe('handleRemoveSongDownload', () => {
     const song = { id: 's1', title: 'Cool Song' } as any;
     await handleRemoveSongDownload(song);
     expect(mockOverlayShowError).toHaveBeenCalledWith('Failed to load');
+  });
+});
+
+describe('sortArtistSongs', () => {
+  it('keeps two albums of the same year together instead of interleaving their tracks', () => {
+    const songs = [
+      { id: 'a1', albumId: 'A', year: 2020, discNumber: 1, track: 1 },
+      { id: 'a2', albumId: 'A', year: 2020, discNumber: 1, track: 2 },
+      { id: 'b1', albumId: 'B', year: 2020, discNumber: 1, track: 1 },
+      { id: 'b2', albumId: 'B', year: 2020, discNumber: 1, track: 2 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
+  });
+
+  it('keeps albums without a year together too', () => {
+    const songs = [
+      { id: 'b2', albumId: 'B', track: 2 },
+      { id: 'a1', albumId: 'A', track: 1 },
+      { id: 'b1', albumId: 'B', track: 1 },
+      { id: 'a2', albumId: 'A', track: 2 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['b1', 'b2', 'a1', 'a2']);
+  });
+
+  it('orders by year first, then disc and track within an album', () => {
+    const songs = [
+      { id: 'new-d2', albumId: 'N', year: 2021, discNumber: 2, track: 1 },
+      { id: 'old', albumId: 'O', year: 2019, discNumber: 1, track: 5 },
+      { id: 'new-d1', albumId: 'N', year: 2021, discNumber: 1, track: 9 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['old', 'new-d1', 'new-d2']);
+  });
+});
+
+describe('offline artist songs held by several items', () => {
+  beforeEach(() => {
+    (offlineModeStore.getState as jest.Mock).mockReturnValue({ offlineMode: true });
+  });
+
+  it('queues a song once, with its album name, when a playlist also holds it', async () => {
+    seedCache(
+      {
+        'pl-1': { itemId: 'pl-1', type: 'playlist', name: 'Road Trip', coverArtId: 'pl-cov', songIds: ['s1'] },
+        alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2'] },
+        __starred__: { itemId: '__starred__', type: 'playlist', name: 'Starred', coverArtId: 'st', songIds: ['s2'] },
+      },
+      {
+        s1: { id: 's1', title: 'Song 1', artist: 'Artist A', album: 'Album One', coverArt: 'cov1', duration: 200, bytes: 1000 },
+        s2: { id: 's2', title: 'Song 2', artist: 'Artist A', album: 'Album One', coverArt: 'cov1', duration: 180, bytes: 900 },
+      },
+    );
+
+    await playAllByArtist('ar1', 'Artist A', false);
+
+    const [, queue] = mockPlayTrack.mock.calls[0];
+    expect(queue.map((s: any) => s.id).sort()).toEqual(['s1', 's2']);
+    for (const song of queue) {
+      expect(song.album).toBe('Album One');
+      expect(song.coverArt).toBe('cov1');
+    }
+  });
+
+  it('matches by artist id when the cached name differs', async () => {
+    seedCache(
+      { alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1'] } },
+      { s1: { id: 's1', title: 'Song 1', artist: 'Artist A feat. B', artistId: 'ar1', duration: 200, bytes: 1000 } },
+    );
+
+    await playAllByArtist('ar1', 'Artist A', false);
+
+    const [, queue] = mockPlayTrack.mock.calls[0];
+    expect(queue.map((s: any) => s.id)).toEqual(['s1']);
+  });
+});
+
+describe('addArtistToQueue', () => {
+  beforeEach(() => {
+    (offlineModeStore.getState as jest.Mock).mockReturnValue({ offlineMode: false });
+  });
+
+  it('adds the discography in listening order and reports the count', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }, { id: 'alb2' }] };
+    mockAlbumDetails = {
+      alb1: { album: { song: [
+        { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+      ] } },
+      alb2: { album: { song: [
+        { id: 'b1', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2019, track: 1 },
+      ] } },
+    };
+    mockAddToQueue.mockResolvedValueOnce(3);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockAddToQueue.mock.calls[0][0].map((s: any) => s.id)).toEqual(['b1', 'a1', 'a2']);
+    expect(mockOverlayShowSuccess).toHaveBeenCalledWith('3 items queued');
+  });
+
+  it('reports the count addToQueue returned, not the number of songs fetched', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [
+      { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 1 },
+      { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 2 },
+    ] } } };
+    mockAddToQueue.mockResolvedValueOnce(1);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowSuccess).toHaveBeenCalledWith('1 item queued');
+  });
+
+  it('closes the overlay without a success message when nothing was playable', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [
+      { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 1 },
+    ] } } };
+    mockAddToQueue.mockResolvedValueOnce(0);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowSuccess).not.toHaveBeenCalled();
+    expect(mockOverlayHide).toHaveBeenCalled();
+  });
+
+  it('adds nothing when the artist has no songs', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [] } } };
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockAddToQueue).not.toHaveBeenCalled();
+    expect(mockOverlayShowError).toHaveBeenCalledWith('No songs found by A');
+  });
+
+  it('shows an error when loading fails', async () => {
+    mockArtistParts = { throws: true };
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowError).toHaveBeenCalledWith('Failed to load A songs');
   });
 });

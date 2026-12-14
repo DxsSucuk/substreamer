@@ -24,6 +24,7 @@ import {
   type ArtistID3,
   type Child,
 } from '../services/subsonicService';
+import { listDownloadedArtists } from '../db/repository/cachedArtists';
 import { listDownloadedAlbumIds } from '../db/repository/downloads';
 import { favoritesStore } from '../store/favoritesStore';
 import { filterBarStore } from '../store/filterBarStore';
@@ -109,6 +110,8 @@ export function SearchScreen() {
   // completes. Unknown ⇒ no albums; a refresh keeps the previous answer on screen (the same
   // trade `album-library-list.tsx` makes by keeping its rows while `loading`).
   const [downloadedAlbumIds, setDownloadedAlbumIds] = useState<ReadonlySet<string> | null>(null);
+  // The downloaded ARTIST ids, read and set beside the album ids, so both are known together.
+  const [downloadedArtistIds, setDownloadedArtistIds] = useState<ReadonlySet<string>>(new Set());
   // `revision` reaches the effect ONLY through this key, so it cannot be dropped without the
   // re-read being dropped with it.
   const downloadedKey = `${includePartial}:${revision}`;
@@ -117,8 +120,16 @@ export function SearchScreen() {
     let alive = true;
     void (async () => {
       const db = getDb();
-      const ids = db ? await listDownloadedAlbumIds(db, { includePartial }) : new Set<string>();
-      if (alive) setDownloadedAlbumIds(ids);
+      const [ids, artists] = db
+        ? await Promise.all([
+            listDownloadedAlbumIds(db, { includePartial }),
+            listDownloadedArtists(db, includePartial),
+          ])
+        : [new Set<string>(), []];
+      if (alive) {
+        setDownloadedArtistIds(new Set(artists.map((r) => r.id)));
+        setDownloadedAlbumIds(ids);
+      }
     })();
     return () => {
       alive = false;
@@ -137,10 +148,9 @@ export function SearchScreen() {
       albums =
         downloadedAlbumIds === null ? [] : albums.filter((a) => downloadedAlbumIds.has(a.id));
       songs = songs.filter((s) => getLocalTrackUri(s.id) !== null);
-      // Artists cannot be downloaded, so the filter drops them outright — the same
-      // handling the library and favourites tabs give the Artists segment. Only the
-      // ONLINE path reaches this; offline search already returns no artists.
-      artists = [];
+      // The artists of the music on disk. Unknown is covered by the album set's null.
+      artists =
+        downloadedAlbumIds === null ? [] : artists.filter((a) => downloadedArtistIds.has(a.id));
     }
 
     if (favoritesOnly) {
@@ -155,6 +165,7 @@ export function SearchScreen() {
     downloadedOnly,
     favoritesOnly,
     downloadedAlbumIds,
+    downloadedArtistIds,
     starredSongIds,
     starredAlbumIds,
     starredArtistIds,

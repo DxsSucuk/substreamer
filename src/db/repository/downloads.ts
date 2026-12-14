@@ -99,7 +99,7 @@ const CACHED_ALBUM_FIELDS: readonly CachedAlbumField[] = [
  * The cover resolver applies the same rule to songs in album mode. The fallback keeps a
  * download renderable when its library row is absent — offline before the first sync.
  */
-const CACHED_ALBUM_COLS = [
+export const CACHED_ALBUM_COLS = [
   'ca."item_id" AS "id"',
   'COALESCE(a."cover_art", ca."cover_art") AS "cover_art"',
   colsOf(CACHED_ALBUM_FIELDS, 'ca'),
@@ -264,6 +264,12 @@ const songOrderBy = (sortOrder?: SongSortOrder): string =>
 export const downloadedSongSortKey = (r: DownloadedSongRow, sortOrder?: SongSortOrder): string =>
   (sortOrder === 'artist' ? r.sort_artist : r.sort_title) ?? '';
 
+/** The {@link DownloadedSongRow} projection over `cached_songs cs`. */
+export const DOWNLOADED_SONG_COLS =
+  'cs."song_id" AS "id", cs."title", cs."artist", cs."sort_name", cs."sort_title", ' +
+  'cs."sort_artist", COALESCE(cs."src_album_id", cs."album_id") AS "album_id", cs."duration", ' +
+  'cs."cover_art", cs."user_rating"';
+
 /**
  * The DOWNLOADED songs. Bounded by what is on disk, so this is a whole-set read by design;
  * there is no cursor. `song_id` is the primary key, so ids are unique structurally.
@@ -273,9 +279,7 @@ export async function listDownloadedSongs(
   f: DownloadedSongFilter = {},
 ): Promise<DownloadedSongRow[]> {
   return db.getAllAsync<DownloadedSongRow>(
-    'SELECT "song_id" AS "id", "title", "artist", "sort_name", "sort_title", "sort_artist", ' +
-      'COALESCE("src_album_id", "album_id") AS "album_id", "duration", "cover_art", "user_rating" ' +
-      `FROM cached_songs ORDER BY ${songOrderBy(f.sortOrder)}`,
+    `SELECT ${DOWNLOADED_SONG_COLS} FROM cached_songs cs ORDER BY ${songOrderBy(f.sortOrder)}`,
   );
 }
 

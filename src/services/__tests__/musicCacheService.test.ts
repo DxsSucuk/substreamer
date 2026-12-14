@@ -124,6 +124,11 @@ jest.mock('../imageCacheService', () => ({
 
 jest.mock('../subsonicService');
 
+const mockQueueLyricsPrefetch = jest.fn((_songs: unknown[]) => Promise.resolve());
+jest.mock('../lyricsPrefetchService', () => ({
+  queueLyricsPrefetch: (songs: unknown[]) => mockQueueLyricsPrefetch(songs),
+}));
+
 const mockFetchAlbum = jest.fn();
 const mockAlbumDetailAlbums: { value: Record<string, any> } = { value: {} };
 const mockFetchPlaylist = jest.fn();
@@ -193,6 +198,16 @@ jest.mock('../../store/playbackSettingsStore', () => {
 });
 
 jest.mock('../../store/persistence/kvStorage', () => require('../../store/persistence/__mocks__/kvStorage'));
+
+// The real capture and backfill, wrapped so tests can assert on and fail them.
+jest.mock('../../db/repository/cachedArtists', () => {
+  const actual = jest.requireActual('../../db/repository/cachedArtists');
+  return {
+    ...actual,
+    captureCachedArtists: jest.fn(actual.captureCachedArtists),
+    refreshCachedArtists: jest.fn(actual.refreshCachedArtists),
+  };
+});
 
 // Mock the SQL persistence layer with identity-style no-ops so the store
 // can mutate in-memory state without touching a real DB.
@@ -272,7 +287,7 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
     // cached_items writes — stamp/clear derived-ness so the REAL-ref count and
     // orphan-pruning stay faithful (`derived: true` marks a partial grouping;
     // any explicit non-derived write upgrades it back to a real holder).
-    upsertCachedItem: jest.fn((item: { itemId: string; derived?: boolean }) => {
+    upsertCachedItem: jest.fn(async (item: { itemId: string; derived?: boolean }) => {
       if (item?.derived) derivedItems.add(item.itemId);
       else derivedItems.delete(item.itemId);
     }),
@@ -318,9 +333,12 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
     removeDownloadQueueItem: jest.fn((queueId: string) => {
       queueSongs.delete(queueId);
     }),
+    removeDownloadQueueItems: jest.fn(async (queueIds: readonly string[]) => {
+      for (const queueId of queueIds) queueSongs.delete(queueId);
+    }),
     updateDownloadQueueItem: jest.fn(),
     reorderDownloadQueue: jest.fn(),
-    markDownloadComplete: jest.fn((queueId, item, songs, incomingEdges) => {
+    markDownloadComplete: jest.fn(async (queueId, item, songs, incomingEdges) => {
       queueSongs.delete(queueId);
       // An explicit finished download is a REAL holder.
       if (item?.derived) derivedItems.add(item.itemId);
@@ -416,6 +434,7 @@ import {
 
 import type { Child } from '../subsonicService';
 import { migrationGateStore } from '../../store/migrationGateStore';
+import { settleDbWrites } from '../../test-utils/settleDbWrites';
 
 const mockCheckStorageLimit = checkStorageLimit as jest.Mock;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -3759,5 +3778,338 @@ describe('waitForTrackMapsReady', () => {
         expect(resolved).toBe(true);
       });
     });
+  });
+});
+
+describe('bulk queue clearing', () => {
+  const tables = () =>
+    jest.requireMock('../../store/persistence/musicCacheTables') as {
+      removeDownloadQueueItems: jest.Mock;
+      readDownloadQueueSongRefsAsync: jest.Mock;
+    };
+  const queueItem = (queueId: string, status: 'queued' | 'downloading' | 'error', position: number) => ({
+    queueId,
+    itemId: `album-${queueId}`,
+    type: 'album' as const,
+    name: 'X',
+    status,
+    totalSongs: 1,
+    completedSongs: 0,
+    addedAt: position,
+    queuePosition: position,
+    songsJson: JSON.stringify([{ id: `track-${queueId}` }]),
+  });
+
+  beforeEach(() => {
+    tables().removeDownloadQueueItems.mockClear();
+    tables().readDownloadQueueSongRefsAsync.mockClear();
+  });
+
+  it('clearDownloadQueue deletes the not-started items in one call and cancels only the active one', async () => {
+    musicCacheStore.setState({
+      downloadQueue: [
+        queueItem('q1', 'downloading', 1),
+        queueItem('q2', 'queued', 2),
+        queueItem('q3', 'queued', 3),
+        queueItem('q4', 'error', 4),
+      ],
+    } as never);
+
+    await clearDownloadQueue();
+
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledTimes(1);
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q2', 'q3', 'q4']);
+    expect(tables().readDownloadQueueSongRefsAsync.mock.calls.map((c) => c[0])).toEqual(['q1']);
+    expect(musicCacheStore.getState().downloadQueue).toEqual([]);
+  });
+
+  it('keeps an item enqueued while the clear is running', async () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('q1', 'queued', 1)] } as never);
+
+    const clearing = clearDownloadQueue();
+    musicCacheStore.setState((s) => ({
+      downloadQueue: [...s.downloadQueue, queueItem('q-new', 'queued', 2)],
+    }));
+    await clearing;
+
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.queueId)).toEqual(['q-new']);
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q1']);
+  });
+
+  it('clearQueuedDownloads deletes the not-started items in one call and leaves the active one', async () => {
+    musicCacheStore.setState({
+      downloadQueue: [
+        queueItem('q1', 'downloading', 1),
+        queueItem('q2', 'queued', 2),
+        queueItem('q3', 'error', 3),
+      ],
+    } as never);
+
+    await clearQueuedDownloads();
+
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q2', 'q3']);
+    expect(tables().readDownloadQueueSongRefsAsync).not.toHaveBeenCalled();
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.queueId)).toEqual(['q1']);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Downloaded artists                                                 */
+/* ------------------------------------------------------------------ */
+
+describe('cached_artists capture and backfill', () => {
+  const repo = () =>
+    jest.requireMock('../../db/repository/cachedArtists') as {
+      captureCachedArtists: jest.Mock;
+      refreshCachedArtists: jest.Mock;
+    };
+  const actualRepo = jest.requireActual('../../db/repository/cachedArtists') as {
+    captureCachedArtists: (...a: unknown[]) => Promise<void>;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const kv = require('../../store/persistence/__mocks__/kvStorage') as {
+    kvStorage: { getItem(k: string): string | null; setItem(k: string, v: string): void };
+    clearKvStorage(): void;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const dbModule = require('../../store/persistence/db') as { getDb: () => unknown };
+  const BACKFILL_KEY = 'substreamer-cached-artists-backfill';
+
+  const downloadAlbum = async (): Promise<void> => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    const album = {
+      id: 'album-ca',
+      name: 'Captured',
+      artist: 'Album Artist',
+      artistId: 'ar-alb',
+      coverArt: 'c',
+      song: [
+        makeChild('ca-t1', { albumId: 'album-ca', artistId: 'ar-alb', artist: 'Album Artist' }),
+        makeChild('ca-t2', { albumId: 'album-ca', artistId: 'ar-guest', artist: 'Guest' }),
+      ],
+    };
+    mockAlbumDetailAlbums.value = { 'album-ca': album };
+    mockFetchAlbum.mockResolvedValue(album);
+    await enqueueAlbumDownload('album-ca');
+    await waitForQueueIdle();
+  };
+
+  beforeEach(() => {
+    repo().captureCachedArtists.mockClear();
+    repo().refreshCachedArtists.mockClear();
+    const db = getDb()!;
+    db.runSync('DELETE FROM cached_artists');
+    db.runSync('DELETE FROM artists');
+    kv.clearKvStorage();
+  });
+
+  it('captures the album artist and the song artists from memory at completion', async () => {
+    await downloadAlbum();
+
+    expect(musicCacheStore.getState().cachedItems['album-ca']).toBeDefined();
+    expect(repo().captureCachedArtists).toHaveBeenCalledTimes(1);
+    const [db, entries] = repo().captureCachedArtists.mock.calls[0];
+    expect(db).toBe(getDb());
+    expect(entries).toEqual([
+      { id: 'ar-alb', name: 'Album Artist' },
+      { id: 'ar-alb', name: 'Album Artist' },
+      { id: 'ar-guest', name: 'Guest' },
+    ]);
+    await settleDbWrites();
+    expect(
+      getDb()!.getAllSync('SELECT artist_id, name FROM cached_artists ORDER BY artist_id'),
+    ).toEqual([
+      { artist_id: 'ar-alb', name: 'Album Artist' },
+      { artist_id: 'ar-guest', name: 'Guest' },
+    ]);
+  });
+
+  it('issues no read of a download table while capturing', async () => {
+    const reads: string[] = [];
+    repo().captureCachedArtists.mockImplementationOnce(async (db: any, entries: unknown) => {
+      const spies = (['getAllAsync', 'getFirstAsync', 'getAllSync', 'getFirstSync'] as const).map(
+        (m) => {
+          const original = db[m].bind(db);
+          return jest.spyOn(db, m).mockImplementation(((sql: string, params?: unknown[]) => {
+            reads.push(sql);
+            return original(sql, params);
+          }) as never);
+        },
+      );
+      try {
+        await actualRepo.captureCachedArtists(db, entries);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+
+    await downloadAlbum();
+    await settleDbWrites();
+
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter((sql) => /\bcached_/.test(sql))).toEqual([]);
+  });
+
+  it('completes the item when the capture fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    repo().captureCachedArtists.mockRejectedValueOnce(new Error('capture-boom'));
+    try {
+      await downloadAlbum();
+      await settleDbWrites();
+
+      expect(musicCacheStore.getState().cachedItems['album-ca'].songIds).toEqual(['ca-t1', 'ca-t2']);
+      expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        '[fireAndForget:musicCache.captureArtists]',
+        expect.stringContaining('capture-boom'),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('skips the capture when there is no database', async () => {
+    const spy = jest.spyOn(dbModule, 'getDb').mockReturnValue(null);
+    try {
+      await downloadAlbum();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(musicCacheStore.getState().cachedItems['album-ca']).toBeDefined();
+    expect(repo().captureCachedArtists).not.toHaveBeenCalled();
+  });
+
+  it('backfills once at launch, then only reads the flag', async () => {
+    await deferredMusicCacheInit();
+    expect(repo().refreshCachedArtists).toHaveBeenCalledTimes(1);
+    expect(repo().refreshCachedArtists).toHaveBeenCalledWith(getDb(), { all: false });
+    expect(kv.kvStorage.getItem(BACKFILL_KEY)).toBe('done');
+
+    await deferredMusicCacheInit();
+    expect(repo().refreshCachedArtists).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not backfill when the flag is already set', async () => {
+    kv.kvStorage.setItem(BACKFILL_KEY, 'done');
+    await deferredMusicCacheInit();
+    expect(repo().refreshCachedArtists).not.toHaveBeenCalled();
+  });
+
+  it('leaves the flag unset after a failed backfill, so the next launch retries', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    repo().refreshCachedArtists.mockRejectedValueOnce(new Error('backfill-boom'));
+    try {
+      await expect(deferredMusicCacheInit()).resolves.toBeUndefined();
+      expect(kv.kvStorage.getItem(BACKFILL_KEY)).toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        '[musicCacheService] cached-artists backfill failed:',
+        expect.stringContaining('backfill-boom'),
+      );
+
+      await deferredMusicCacheInit();
+      expect(repo().refreshCachedArtists).toHaveBeenCalledTimes(2);
+      expect(kv.kvStorage.getItem(BACKFILL_KEY)).toBe('done');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('backfills an existing download\'s artist from the download tables', async () => {
+    const db = getDb()!;
+    db.runSync('DELETE FROM cached_item_songs');
+    db.runSync('DELETE FROM cached_items');
+    db.runSync('DELETE FROM cached_songs');
+    db.runSync(
+      "INSERT INTO cached_songs (song_id, album_id, suffix, bytes, format_captured_at, downloaded_at, "
+      + "title, duration, artist_id, artist) VALUES ('old-s', 'dir', 'mp3', 1, 0, 0, 'T', 1, 'ar-old', 'Old')",
+    );
+    db.runSync(
+      "INSERT INTO cached_items (item_id, type, name, expected_song_count, last_sync_at, downloaded_at) "
+      + "VALUES ('pl-old', 'playlist', 'P', 1, 0, 0)",
+    );
+    db.runSync("INSERT INTO cached_item_songs (item_id, position, song_id) VALUES ('pl-old', 1, 'old-s')");
+
+    await deferredMusicCacheInit();
+
+    expect(db.getAllSync('SELECT artist_id, name FROM cached_artists')).toEqual([
+      { artist_id: 'ar-old', name: 'Old' },
+    ]);
+  });
+
+  it('skips the backfill when there is no database', async () => {
+    const spy = jest.spyOn(dbModule, 'getDb').mockReturnValue(null);
+    try {
+      await deferredMusicCacheInit();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(repo().refreshCachedArtists).not.toHaveBeenCalled();
+    expect(kv.kvStorage.getItem(BACKFILL_KEY)).toBeNull();
+  });
+});
+
+describe('lyrics for downloaded songs', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const lyrics = require('../../store/lyricsStore') as typeof import('../../store/lyricsStore');
+
+  beforeEach(() => {
+    mockQueueLyricsPrefetch.mockClear();
+  });
+
+  it('queues the songs this run transferred once the item completes, not the ones it already had', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    seedSong(makeCachedSong('ly-old', { albumId: 'album-ly' }));
+    const album = {
+      id: 'album-ly',
+      name: 'Lyrics',
+      artist: 'Album Artist',
+      coverArt: 'c',
+      song: [
+        makeChild('ly-old', { albumId: 'album-ly' }),
+        makeChild('ly-new', { albumId: 'album-ly', title: 'New', artist: 'Singer' }),
+      ],
+    };
+    mockAlbumDetailAlbums.value = { 'album-ly': album };
+    mockFetchAlbum.mockResolvedValue(album);
+
+    await enqueueAlbumDownload('album-ly');
+    await waitForQueueIdle();
+
+    expect(musicCacheStore.getState().cachedItems['album-ly']).toBeDefined();
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledTimes(1);
+    const [songs] = mockQueueLyricsPrefetch.mock.calls[0] as unknown as [Child[]];
+    expect(songs.map((s) => [s.id, s.title, s.artist])).toEqual([['ly-new', 'New', 'Singer']]);
+  });
+
+  it('queues nothing for an item that did not complete', async () => {
+    mockFileExists = true;
+    mockDownloadFileAsyncWithProgress.mockRejectedValue(new Error('network'));
+    const album = { id: 'album-fail', name: 'F', song: [makeChild('ly-f', { albumId: 'album-fail' })] };
+    mockAlbumDetailAlbums.value = { 'album-fail': album };
+    mockFetchAlbum.mockResolvedValue(album);
+
+    await enqueueAlbumDownload('album-fail');
+    await waitForQueueIdle();
+
+    expect(musicCacheStore.getState().downloadQueue.find((q) => q.itemId === 'album-fail')?.status)
+      .toBe('error');
+    expect(mockQueueLyricsPrefetch).not.toHaveBeenCalled();
+  });
+
+  it('halting the workers cancels the prefetch', () => {
+    const before = lyrics.lyricsPrefetchGeneration();
+    haltDownloadWorkers();
+    expect(lyrics.lyricsPrefetchGeneration()).toBe(before + 1);
+  });
+
+  it('clearing the music cache cancels the prefetch', async () => {
+    mockGetDirectorySizeAsync.mockResolvedValue(0);
+    const before = lyrics.lyricsPrefetchGeneration();
+    await clearMusicCache();
+    expect(lyrics.lyricsPrefetchGeneration()).toBe(before + 1);
   });
 });
