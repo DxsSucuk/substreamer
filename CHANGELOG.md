@@ -1,5 +1,10 @@
 # Changelog
 
+## [8.1.9-4] - 2026-12-14
+
+- Pulled changes from https://github.com/ghenry22/substreamer/pull/334
+- Fix regarding changes from https://github.com/ghenry22/substreamer/pull/318
+
 ## [8.1.9-3] - 2026-12-02
 
 - Pulled changes from https://github.com/ghenry22/substreamer/pull/346
