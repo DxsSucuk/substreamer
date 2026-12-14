@@ -3,14 +3,21 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { kvStorage } from './persistence';
 
-export type ItemLayout = 'list' | 'grid';
-export type AlbumSortOrder = 'artist' | 'title';
-export type SongSortOrder = 'artist' | 'title';
-export type ArtistAlbumSortOrder = 'newest' | 'oldest';
-export type DateFormat = 'yyyy/mm/dd' | 'yyyy/dd/mm';
+export const ITEM_LAYOUTS = ['list', 'grid'] as const;
+export type ItemLayout = (typeof ITEM_LAYOUTS)[number];
+export const ALBUM_SORT_ORDERS = ['artist', 'title'] as const;
+export type AlbumSortOrder = (typeof ALBUM_SORT_ORDERS)[number];
+export const SONG_SORT_ORDERS = ['artist', 'title'] as const;
+export type SongSortOrder = (typeof SONG_SORT_ORDERS)[number];
+export const ARTIST_ALBUM_SORT_ORDERS = ['newest', 'oldest'] as const;
+export type ArtistAlbumSortOrder = (typeof ARTIST_ALBUM_SORT_ORDERS)[number];
+export const DATE_FORMATS = ['yyyy/mm/dd', 'yyyy/dd/mm'] as const;
+export type DateFormat = (typeof DATE_FORMATS)[number];
 /** Which cover art a song shows: the parent album's, or the track's own. */
-export type SongCoverArtMode = 'album' | 'perTrack';
-export type ListLength = 20 | 30 | 50 | 100;
+export const SONG_COVER_ART_MODES = ['album', 'perTrack'] as const;
+export type SongCoverArtMode = (typeof SONG_COVER_ART_MODES)[number];
+export const LIST_LENGTHS = [20, 30, 50, 100] as const;
+export type ListLength = (typeof LIST_LENGTHS)[number];
 
 export const LIST_LENGTH_DISPLAY_CAP = 20;
 

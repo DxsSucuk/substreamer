@@ -2,6 +2,9 @@ const mockFileInstances = new Map<string, { exists: boolean; content: string; de
 const mockCompressToFile = jest.fn();
 const mockDecompressFromFile = jest.fn();
 const mockListDirectoryAsync = jest.fn();
+// When non-null, File.write() hands its commit to this, so a test can make the
+// write settle late or reject.
+let mockWriteImpl: ((commit: () => void) => Promise<void>) | null = null;
 
 jest.mock('expo-file-system', () => {
   class MockFile {
@@ -15,7 +18,9 @@ jest.mock('expo-file-system', () => {
       return mockFileInstances.get(this._name)?.exists ?? false;
     }
     write(content: string) {
-      mockFileInstances.set(this._name, { exists: true, content, deleted: false });
+      const commit = () => mockFileInstances.set(this._name, { exists: true, content, deleted: false });
+      if (mockWriteImpl) return mockWriteImpl(commit);
+      commit();
     }
     delete() {
       const entry = mockFileInstances.get(this._name);
@@ -140,6 +145,21 @@ jest.mock('../../store/deviceIdentityStore', () => ({
   getDeviceShortId: () => '11111111',
 }));
 
+// The settings dataset itself is covered by settingsBackup.test.ts; here it is a fixed
+// snapshot so the backup plumbing can be checked on its own.
+const mockSettingsSnapshot = {
+  schema: 1,
+  platform: 'android',
+  stores: { 'substreamer-theme': { version: 0, state: { themePreference: 'light' } } },
+  musicCache: { maxConcurrentDownloads: 3 },
+  imageCache: { maxConcurrentImageDownloads: 5 },
+};
+const mockApplySettingsSnapshot = jest.fn();
+jest.mock('../settingsBackup', () => ({
+  collectSettingsSnapshot: () => mockSettingsSnapshot,
+  applySettingsSnapshot: (...args: unknown[]) => mockApplySettingsSnapshot(...args),
+}));
+
 import { authStore } from '../../store/authStore';
 import { completedScrobbleStore } from '../../store/completedScrobbleStore';
 import { replaceAllScrobbles } from '../../store/persistence/scrobbleTable';
@@ -190,11 +210,25 @@ function makeV3Meta(overrides: Record<string, any> = {}) {
   });
 }
 
+const writeLate = (commit: () => void) =>
+  new Promise<void>((resolve) => {
+    setTimeout(() => {
+      commit();
+      resolve();
+    }, 0);
+  });
+
+let unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+
 beforeEach(() => {
   mockFileInstances.clear();
+  mockWriteImpl = null;
   mockCompressToFile.mockReset();
   mockDecompressFromFile.mockReset();
   mockListDirectoryAsync.mockReset();
+  mockApplySettingsSnapshot.mockReset();
+  mockApplySettingsSnapshot.mockResolvedValue({ applied: 4, skipped: 1 });
 
   seedScrobbles([]);
   mbidOverrideStore.setState({ overrides: {} });
@@ -224,13 +258,14 @@ describe('makeBackupIdentityKey', () => {
 });
 
 describe('createBackup', () => {
-  it('compresses scrobbles and writes v6 meta with identity + device tag', async () => {
+  it('compresses scrobbles and writes v7 meta with identity + device tag', async () => {
     seedScrobbles([{ id: 's1', song: { id: 'track-1' } as any, time: 1000 }]);
     mockCompressToFile.mockResolvedValue({ bytes: 42 });
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(1);
+    // Scrobbles plus the settings dataset, which every backup carries.
+    expect(mockCompressToFile).toHaveBeenCalledTimes(2);
     const metaEntries = Array.from(mockFileInstances.entries())
       .filter(([k]) => k.endsWith('.meta.json'));
     expect(metaEntries).toHaveLength(1);
@@ -239,7 +274,7 @@ describe('createBackup', () => {
     // sharing a cloud folder don't collide on the millisecond.
     expect(stem).toMatch(/^backup-.*-11111111\.meta\.json$/);
     const meta = JSON.parse(metaEntries[0][1].content);
-    expect(meta.version).toBe(6);
+    expect(meta.version).toBe(7);
     expect(meta.serverUrl).toBe(TEST_SERVER);
     expect(meta.username).toBe(TEST_USER);
     expect(meta.deviceId).toBe('11111111-2222-3333-4444-555555555555');
@@ -249,6 +284,7 @@ describe('createBackup', () => {
     expect(meta.mbidOverrides).toBeNull();
     expect(meta.scrobbleExclusions).toBeNull();
     expect(meta.bookmarks).toBeNull();
+    expect(meta.settings).toEqual({ itemCount: 1, sizeBytes: 42 });
   });
 
   it('throws when no active session', async () => {
@@ -266,7 +302,7 @@ describe('createBackup', () => {
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(1);
+    expect(mockCompressToFile).toHaveBeenCalledTimes(2);
     const metaEntries = Array.from(mockFileInstances.entries())
       .filter(([k]) => k.endsWith('.meta.json'));
     const meta = JSON.parse(metaEntries[0][1].content);
@@ -283,7 +319,7 @@ describe('createBackup', () => {
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(1);
+    expect(mockCompressToFile).toHaveBeenCalledTimes(2);
     const metaEntries = Array.from(mockFileInstances.entries())
       .filter(([k]) => k.endsWith('.meta.json'));
     const meta = JSON.parse(metaEntries[0][1].content);
@@ -307,7 +343,7 @@ describe('createBackup', () => {
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(1);
+    expect(mockCompressToFile).toHaveBeenCalledTimes(2);
     const metaEntries = Array.from(mockFileInstances.entries())
       .filter(([k]) => k.endsWith('.meta.json'));
     const meta = JSON.parse(metaEntries[0][1].content);
@@ -328,7 +364,7 @@ describe('createBackup', () => {
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(3);
+    expect(mockCompressToFile).toHaveBeenCalledTimes(4);
   });
 
   it('creates both datasets when both have data', async () => {
@@ -340,15 +376,32 @@ describe('createBackup', () => {
 
     await createBackup();
 
-    expect(mockCompressToFile).toHaveBeenCalledTimes(2);
+    expect(mockCompressToFile).toHaveBeenCalledTimes(3);
   });
 
-  it('is a no-op when all datasets are empty', async () => {
-    await createBackup();
-    expect(mockCompressToFile).not.toHaveBeenCalled();
-    const metaEntries = Array.from(mockFileInstances.entries())
-      .filter(([k]) => k.endsWith('.meta.json'));
-    expect(metaEntries).toHaveLength(0);
+  it('writes a settings-only backup when every other dataset is empty', async () => {
+    mockCompressToFile.mockResolvedValue({ bytes: 12 });
+
+    const stem = await createBackup();
+
+    expect(mockCompressToFile).toHaveBeenCalledTimes(1);
+    expect(mockCompressToFile).toHaveBeenCalledWith(
+      JSON.stringify(mockSettingsSnapshot),
+      `file:///backups/${stem}.settings.gz.tmp`,
+    );
+    const meta = JSON.parse(mockFileInstances.get(`${stem}.meta.json`)!.content);
+    expect(meta.version).toBe(7);
+    expect(meta.scrobbles).toBeNull();
+    expect(meta.settings).toEqual({ itemCount: 1, sizeBytes: 12 });
+  });
+
+  it('returns the stem of the backup it wrote', async () => {
+    mockCompressToFile.mockResolvedValue({ bytes: 12 });
+
+    const stem = await createBackup();
+
+    expect(stem).toMatch(/^backup-.*-11111111$/);
+    expect(mockFileInstances.has(`${stem}.meta.json`)).toBe(true);
   });
 
   it('updates lastBackupTimes for current identity', async () => {
@@ -525,6 +578,8 @@ describe('restoreBackup', () => {
     scrobbleExclusionSizeBytes: 0,
     bookmarkCount: 0,
     bookmarkSizeBytes: 0,
+    hasSettings: false,
+    settingsSizeBytes: 0,
     serverUrl: TEST_SERVER,
     username: TEST_USER,
     deviceId: null,
@@ -811,6 +866,18 @@ describe('runAutoBackupIfNeeded', () => {
     expect(mockCompressToFile).not.toHaveBeenCalled();
   });
 
+  it('writes nothing when only settings would be backed up', async () => {
+    backupStore.setState({ autoBackupEnabled: true, lastBackupTimes: {} });
+    mockListDirectoryAsync.mockResolvedValue([]);
+
+    await runAutoBackupIfNeeded();
+
+    expect(mockCompressToFile).not.toHaveBeenCalled();
+    const metaEntries = Array.from(mockFileInstances.keys()).filter((k) => k.endsWith('.meta.json'));
+    expect(metaEntries).toHaveLength(0);
+    expect(backupStore.getState().getLastBackupTime(TEST_IDENTITY_KEY)).toBeNull();
+  });
+
   it('creates backup when due for this identity', async () => {
     backupStore.setState({
       autoBackupEnabled: true,
@@ -962,6 +1029,34 @@ describe('migrateV3BackupMetas', () => {
     const v4Unchanged = JSON.parse(mockFileInstances.get('backup-v4.meta.json')!.content);
     expect(v4Unchanged.version).toBe(4);
   });
+
+  describe('when the write is asynchronous', () => {
+    beforeEach(() => {
+      unhandled = [];
+      process.on('unhandledRejection', onUnhandled);
+      mockListDirectoryAsync.mockResolvedValue(['backup-old.meta.json']);
+      mockFileInstances.set('backup-old.meta.json', { exists: true, content: makeV3Meta(), deleted: false });
+    });
+    afterEach(() => { process.off('unhandledRejection', onUnhandled); });
+
+    it('has written the upgraded meta by the time it resolves', async () => {
+      mockWriteImpl = writeLate;
+
+      await migrateV3BackupMetas(TEST_SERVER, TEST_USER);
+
+      expect(JSON.parse(mockFileInstances.get('backup-old.meta.json')!.content).version).toBe(4);
+    });
+
+    it('does not count, or leak, a rejected write', async () => {
+      mockWriteImpl = () => Promise.reject(new Error('disk full'));
+
+      await expect(migrateV3BackupMetas(TEST_SERVER, TEST_USER)).resolves.toBe(0);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(unhandled).toEqual([]);
+      expect(JSON.parse(mockFileInstances.get('backup-old.meta.json')!.content).version).toBe(3);
+    });
+  });
 });
 
 describe('createBackup edge cases', () => {
@@ -1099,6 +1194,36 @@ describe('migrateV4BackupMetas', () => {
 
     await expect(migrateV4BackupMetas('id', null, 'label')).resolves.toBe(0);
   });
+
+  describe('when the write is asynchronous', () => {
+    beforeEach(() => {
+      unhandled = [];
+      process.on('unhandledRejection', onUnhandled);
+      mockListDirectoryAsync.mockResolvedValue(['backup-2025.meta.json']);
+      mockFileInstances.set('backup-2025.meta.json', {
+        exists: true, content: makeV4Meta(), deleted: false,
+      });
+    });
+    afterEach(() => { process.off('unhandledRejection', onUnhandled); });
+
+    it('has written the upgraded meta by the time it resolves', async () => {
+      mockWriteImpl = writeLate;
+
+      await migrateV4BackupMetas('id', null, 'label');
+
+      expect(JSON.parse(mockFileInstances.get('backup-2025.meta.json')!.content).version).toBe(5);
+    });
+
+    it('does not count, or leak, a rejected write', async () => {
+      mockWriteImpl = () => Promise.reject(new Error('disk full'));
+
+      await expect(migrateV4BackupMetas('id', null, 'label')).resolves.toBe(0);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(unhandled).toEqual([]);
+      expect(JSON.parse(mockFileInstances.get('backup-2025.meta.json')!.content).version).toBe(4);
+    });
+  });
 });
 
 describe('restoreBackup — merge mode', () => {
@@ -1126,6 +1251,8 @@ describe('restoreBackup — merge mode', () => {
       scrobbleExclusionSizeBytes: 0,
       bookmarkCount: 0,
       bookmarkSizeBytes: 0,
+      hasSettings: false,
+      settingsSizeBytes: 0,
       serverUrl: TEST_SERVER,
       username: TEST_USER,
       deviceId: 'remote-device',
@@ -1163,6 +1290,8 @@ describe('restoreBackup — merge mode', () => {
       scrobbleExclusionSizeBytes: 0,
       bookmarkCount: 0,
       bookmarkSizeBytes: 0,
+      hasSettings: false,
+      settingsSizeBytes: 0,
       serverUrl: TEST_SERVER,
       username: TEST_USER,
       deviceId: 'remote-device',
@@ -1201,6 +1330,8 @@ describe('restoreBackup — merge mode', () => {
       scrobbleExclusionSizeBytes: 0,
       bookmarkCount: 0,
       bookmarkSizeBytes: 0,
+      hasSettings: false,
+      settingsSizeBytes: 0,
       serverUrl: TEST_SERVER,
       username: TEST_USER,
       deviceId: 'remote-device',
@@ -1236,6 +1367,8 @@ describe('restoreBackup — merge mode', () => {
       scrobbleExclusionSizeBytes: 0,
       bookmarkCount: 0,
       bookmarkSizeBytes: 0,
+      hasSettings: false,
+      settingsSizeBytes: 0,
       serverUrl: TEST_SERVER,
       username: TEST_USER,
       deviceId: null,
@@ -1355,5 +1488,261 @@ describe('pruneBackups — per-device bucketing', () => {
     expect(mockFileInstances.get('backup-B2.meta.json')?.deleted).toBe(true);
     expect(mockFileInstances.get('backup-B3.meta.json')?.deleted).toBeFalsy();
     expect(mockFileInstances.get('backup-B4.meta.json')?.deleted).toBeFalsy();
+  });
+});
+
+describe('settings dataset (v7)', () => {
+  function makeV7Meta(overrides: Record<string, any> = {}) {
+    return JSON.stringify({
+      version: 7,
+      createdAt: '2025-07-01T00:00:00Z',
+      serverUrl: TEST_SERVER,
+      username: TEST_USER,
+      deviceId: 'dev-7',
+      deviceName: 'Seven',
+      deviceLabel: 'Phone Seven',
+      scrobbles: null,
+      mbidOverrides: null,
+      scrobbleExclusions: null,
+      bookmarks: null,
+      settings: { itemCount: 10, sizeBytes: 321 },
+      ...overrides,
+    });
+  }
+  function seedFile(name: string, content = '') {
+    mockFileInstances.set(name, { exists: true, content, deleted: false });
+  }
+
+  const v7Entry = (overrides: Partial<import('../backupService').BackupEntry> = {}) => ({
+    createdAt: '2025-07-01T00:00:00Z',
+    scrobbleCount: 0,
+    scrobbleSizeBytes: 0,
+    mbidOverrideCount: 0,
+    mbidOverrideSizeBytes: 0,
+    scrobbleExclusionCount: 0,
+    scrobbleExclusionSizeBytes: 0,
+    bookmarkCount: 0,
+    bookmarkSizeBytes: 0,
+    hasSettings: true,
+    settingsSizeBytes: 321,
+    stem: 'backup-s',
+    serverUrl: TEST_SERVER,
+    username: TEST_USER,
+    deviceId: 'dev-7',
+    deviceName: 'Seven',
+    deviceLabel: 'Phone Seven',
+    ...overrides,
+  });
+
+  afterEach(() => {
+    authStore.setState({ primaryServerUrl: null });
+  });
+
+  describe('listBackups', () => {
+    it('lists a settings-only v7 backup with its identity and device fields', async () => {
+      mockListDirectoryAsync.mockResolvedValue(['backup-s.meta.json', 'backup-s.settings.gz']);
+      seedFile('backup-s.meta.json', makeV7Meta());
+      seedFile('backup-s.settings.gz');
+
+      const { current } = await listBackups({ serverUrl: TEST_SERVER, username: TEST_USER });
+
+      expect(current).toHaveLength(1);
+      expect(current[0]).toMatchObject({
+        stem: 'backup-s',
+        hasSettings: true,
+        settingsSizeBytes: 321,
+        serverUrl: TEST_SERVER,
+        username: TEST_USER,
+        deviceId: 'dev-7',
+        deviceName: 'Seven',
+        deviceLabel: 'Phone Seven',
+      });
+    });
+
+    it('reports the bookmark count of a v7 backup', async () => {
+      mockListDirectoryAsync.mockResolvedValue([
+        'backup-b.meta.json', 'backup-b.bookmarks.gz', 'backup-b.settings.gz',
+      ]);
+      seedFile('backup-b.meta.json', makeV7Meta({ bookmarks: { itemCount: 3, sizeBytes: 90 } }));
+      seedFile('backup-b.bookmarks.gz');
+      seedFile('backup-b.settings.gz');
+
+      const { current } = await listBackups();
+
+      expect(current[0].bookmarkCount).toBe(3);
+      expect(current[0].bookmarkSizeBytes).toBe(90);
+    });
+
+    it('reports no settings when the settings file is missing', async () => {
+      mockListDirectoryAsync.mockResolvedValue(['backup-m.meta.json', 'backup-m.scrobbles.gz']);
+      seedFile('backup-m.meta.json', makeV7Meta({ scrobbles: { itemCount: 2, sizeBytes: 20 } }));
+      seedFile('backup-m.scrobbles.gz');
+
+      const { current } = await listBackups();
+
+      expect(current).toHaveLength(1);
+      expect(current[0].hasSettings).toBe(false);
+    });
+
+    it('skips a v7 backup whose only dataset, settings, is missing', async () => {
+      mockListDirectoryAsync.mockResolvedValue(['backup-e.meta.json']);
+      seedFile('backup-e.meta.json', makeV7Meta());
+
+      const { current } = await listBackups();
+
+      expect(current).toHaveLength(0);
+    });
+
+    it('reports no settings for a v6 backup', async () => {
+      const { settings: _, ...v6 } = JSON.parse(makeV7Meta({ scrobbles: { itemCount: 1, sizeBytes: 5 } }));
+      mockListDirectoryAsync.mockResolvedValue(['backup-6.meta.json', 'backup-6.scrobbles.gz']);
+      seedFile('backup-6.meta.json', JSON.stringify({ ...v6, version: 6 }));
+      seedFile('backup-6.scrobbles.gz');
+
+      const { current } = await listBackups();
+
+      expect(current[0].hasSettings).toBe(false);
+      expect(current[0].settingsSizeBytes).toBe(0);
+      expect(current[0].deviceId).toBe('dev-7');
+    });
+
+    it('ignores a meta from a newer app', async () => {
+      mockListDirectoryAsync.mockResolvedValue(['backup-8.meta.json', 'backup-8.settings.gz']);
+      seedFile('backup-8.meta.json', makeV7Meta({ version: 8 }));
+      seedFile('backup-8.settings.gz');
+
+      const { current } = await listBackups();
+
+      expect(current).toHaveLength(0);
+    });
+  });
+
+  describe('restoreBackup', () => {
+    it('applies the settings last when asked and the backup has them', async () => {
+      seedFile('backup-s.scrobbles.gz');
+      seedFile('backup-s.settings.gz');
+      mockDecompressFromFile.mockImplementation(async (uri: string) =>
+        uri.endsWith('.settings.gz')
+          ? JSON.stringify(mockSettingsSnapshot)
+          : JSON.stringify([{ id: 's1', song: { id: 't1', title: 'T' }, time: 1 }]));
+
+      const result = await restoreBackup(
+        v7Entry({ scrobbleCount: 1 }),
+        'replace',
+        { settings: true },
+      );
+
+      expect(mockApplySettingsSnapshot).toHaveBeenCalledTimes(1);
+      expect(mockApplySettingsSnapshot).toHaveBeenCalledWith(mockSettingsSnapshot, { sameServer: true });
+      const uris = mockDecompressFromFile.mock.calls.map(([uri]) => uri);
+      expect(uris).toEqual([
+        'file:///backups/backup-s.scrobbles.gz',
+        'file:///backups/backup-s.settings.gz',
+      ]);
+      expect(result.settingsApplied).toBe(4);
+      expect(result.scrobbleCount).toBe(1);
+    });
+
+    it('leaves settings alone without the option', async () => {
+      seedFile('backup-s.settings.gz');
+
+      const result = await restoreBackup(v7Entry(), 'replace');
+
+      expect(mockDecompressFromFile).not.toHaveBeenCalled();
+      expect(mockApplySettingsSnapshot).not.toHaveBeenCalled();
+      expect(result.settingsApplied).toBe(0);
+    });
+
+    it('restores a v6 entry unchanged when settings are asked for', async () => {
+      seedFile('backup-s.scrobbles.gz');
+      mockDecompressFromFile.mockResolvedValue(
+        JSON.stringify([{ id: 's1', song: { id: 't1', title: 'T' }, time: 1 }]),
+      );
+
+      const result = await restoreBackup(
+        v7Entry({ scrobbleCount: 1, hasSettings: false, settingsSizeBytes: 0 }),
+        'replace',
+        { settings: true },
+      );
+
+      expect(mockApplySettingsSnapshot).not.toHaveBeenCalled();
+      expect(mockDecompressFromFile).toHaveBeenCalledTimes(1);
+      expect(result.scrobbleCount).toBe(1);
+      expect(result.settingsApplied).toBe(0);
+    });
+
+    it('marks a backup from another server as not the same server', async () => {
+      seedFile('backup-s.settings.gz');
+      mockDecompressFromFile.mockResolvedValue(JSON.stringify(mockSettingsSnapshot));
+
+      await restoreBackup(v7Entry({ serverUrl: 'https://elsewhere.example.com' }), 'replace', { settings: true });
+
+      expect(mockApplySettingsSnapshot).toHaveBeenCalledWith(mockSettingsSnapshot, { sameServer: false });
+    });
+
+    it('matches the server by the primary address, not the live one', async () => {
+      authStore.setState({
+        serverUrl: 'https://failover.example.com',
+        primaryServerUrl: 'HTTPS://Music.Example.com/',
+      });
+      seedFile('backup-s.settings.gz');
+      mockDecompressFromFile.mockResolvedValue(JSON.stringify(mockSettingsSnapshot));
+
+      await restoreBackup(v7Entry(), 'replace', { settings: true });
+
+      expect(mockApplySettingsSnapshot).toHaveBeenCalledWith(mockSettingsSnapshot, { sameServer: true });
+    });
+
+    it('treats a backup without a server, or no session, as another server', async () => {
+      seedFile('backup-s.settings.gz');
+      mockDecompressFromFile.mockResolvedValue(JSON.stringify(mockSettingsSnapshot));
+
+      await restoreBackup(v7Entry({ serverUrl: null }), 'replace', { settings: true });
+      setAuth(null, null);
+      await restoreBackup(v7Entry(), 'replace', { settings: true });
+
+      expect(mockApplySettingsSnapshot.mock.calls.map(([, opts]) => opts)).toEqual([
+        { sameServer: false },
+        { sameServer: false },
+      ]);
+    });
+
+    it('throws when the settings file is missing', async () => {
+      await expect(restoreBackup(v7Entry(), 'replace', { settings: true }))
+        .rejects.toThrow('Settings backup data file not found');
+    });
+  });
+
+  it('prunes settings-only backups past the keep limit, settings file included', async () => {
+    const stems = Array.from({ length: 6 }, (_, i) => `backup-p${i}`);
+    mockListDirectoryAsync.mockResolvedValue(
+      stems.flatMap((st) => [`${st}.meta.json`, `${st}.settings.gz`]),
+    );
+    stems.forEach((st, i) => {
+      seedFile(`${st}.meta.json`, makeV7Meta({ createdAt: `2025-0${i + 1}-01T00:00:00Z` }));
+      seedFile(`${st}.settings.gz`);
+    });
+
+    await pruneBackups(5);
+
+    expect(mockFileInstances.get('backup-p0.meta.json')?.deleted).toBe(true);
+    expect(mockFileInstances.get('backup-p0.settings.gz')?.deleted).toBe(true);
+    expect(mockFileInstances.get('backup-p1.meta.json')?.deleted).toBeFalsy();
+    expect(mockFileInstances.get('backup-p1.settings.gz')?.deleted).toBeFalsy();
+  });
+
+  it('removes an orphaned settings file at startup', async () => {
+    backupStore.setState({ autoBackupEnabled: false });
+    mockListDirectoryAsync.mockResolvedValue([
+      'backup-a.meta.json', 'backup-a.settings.gz', 'backup-orphan.settings.gz',
+    ]);
+    seedFile('backup-a.meta.json');
+    seedFile('backup-a.settings.gz');
+    seedFile('backup-orphan.settings.gz');
+
+    await runAutoBackupIfNeeded();
+
+    expect(mockFileInstances.get('backup-a.settings.gz')?.deleted).toBeFalsy();
+    expect(mockFileInstances.get('backup-orphan.settings.gz')?.deleted).toBe(true);
   });
 });

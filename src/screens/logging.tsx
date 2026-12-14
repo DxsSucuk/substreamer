@@ -52,10 +52,14 @@ export function LoggingScreen() {
     librarySyncDiagnosticsStore.getState().refreshStatus();
     voiceSearchDiagnosticsStore.getState().refreshStatus();
     if (LOG_FILE.exists) {
-      LOG_FILE.text().then((text) => {
-        setContent(text);
-        setLoading(false);
-      });
+      LOG_FILE.text().then(
+        (text) => {
+          setContent(text);
+          setLoading(false);
+        },
+        // An unreadable log shows as absent rather than leaving the screen loading.
+        () => setLoading(false),
+      );
     } else {
       setLoading(false);
     }

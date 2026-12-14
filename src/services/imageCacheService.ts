@@ -1764,7 +1764,7 @@ async function downloadSourceImage(
     }
 
     const tmpFile = new File(subDir, tmpName);
-    tmpFile.write(bytes);
+    await tmpFile.write(bytes);
 
     const dest = new File(subDir, fileName);
     if (await existsAsync(dest.uri)) {

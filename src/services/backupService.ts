@@ -19,6 +19,7 @@ import {
   convertRestoredScrobbles,
 } from './navidromeReid/reidRestore';
 import { bookmarksStore } from '../store/bookmarksStore';
+import { applySettingsSnapshot, collectSettingsSnapshot } from './settingsBackup';
 
 import { type CompletedScrobble } from '../store/completedScrobbleStore';
 import { type MbidOverride } from '../store/mbidOverrideStore';
@@ -85,7 +86,12 @@ interface BackupMetaV6 {
   bookmarks: BackupDatasetMeta | null;
 }
 
-type BackupMeta = BackupMetaV3 | BackupMetaV4 | BackupMetaV5 | BackupMetaV6;
+interface BackupMetaV7 extends Omit<BackupMetaV6, 'version'> {
+  version: 7;
+  settings: BackupDatasetMeta | null;
+}
+
+type BackupMeta = BackupMetaV3 | BackupMetaV4 | BackupMetaV5 | BackupMetaV6 | BackupMetaV7;
 
 export interface BackupEntry {
   createdAt: string;
@@ -97,6 +103,9 @@ export interface BackupEntry {
   scrobbleExclusionSizeBytes: number;
   bookmarkCount: number;
   bookmarkSizeBytes: number;
+  /** v7+ — the backup carries a settings dataset. */
+  hasSettings: boolean;
+  settingsSizeBytes: number;
   stem: string;
   serverUrl: string | null;
   username: string | null;
@@ -107,6 +116,14 @@ export interface BackupEntry {
   /** v5+ — Human-readable label at backup time. Null for v3/v4 backups. */
   deviceLabel: string | null;
 }
+
+/** Where an imported backup lists for the current session; `loggedOut` without one. */
+export type ImportVisibility = 'current' | 'other' | 'hidden' | 'loggedOut';
+
+export type ImportResult =
+  | { status: 'canceled' }
+  | { status: 'imported'; entry: BackupEntry; visibility: ImportVisibility; alreadyPresent: boolean }
+  | { status: 'invalid' | 'newer' | 'tooLarge' };
 
 /** Restore application strategy — wholesale replace or merge into existing local data. */
 export type RestoreMode = 'replace' | 'merge';
@@ -122,6 +139,8 @@ export interface RestoreCounts {
   scrobbleExclusionSkipped: number;
   bookmarkCount: number;
   bookmarkSkipped: number;
+  /** Settings values written; 0 unless settings were asked for. */
+  settingsApplied: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,6 +150,15 @@ export interface RestoreCounts {
 const BACKUP_DIR_NAME = 'backups';
 const MAX_BACKUPS = 5;
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const EXPORT_FORMAT = 'substreamer-backup';
+/** Version of the envelope shape; independent of the meta version inside it. */
+const EXPORT_FORMAT_VERSION = 1;
+const LATEST_META_VERSION = 7;
+/** Bounds the compressed file only, to refuse an unrelated large pick (iOS reads it whole). */
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+/** An imported stem becomes a file name, so it must look like one this app writes. */
+const STEM_PATTERN = /^backup-[0-9T-]+(-[0-9A-Za-z]+)?$/;
 
 /* ------------------------------------------------------------------ */
 /*  Directory setup                                                    */
@@ -179,6 +207,10 @@ function exclusionsFileName(stem: string): string {
 
 function bookmarksFileName(stem: string): string {
   return `${stem}.bookmarks.gz`;
+}
+
+function settingsFileName(stem: string): string {
+  return `${stem}.settings.gz`;
 }
 
 /**
@@ -238,7 +270,14 @@ function serverUrlsMatch(a: string, b: string): boolean {
 /*  Create backup                                                      */
 /* ------------------------------------------------------------------ */
 
-export async function createBackup(): Promise<void> {
+/**
+ * Writes a backup and returns its stem. With `skipWithoutUserData` it writes nothing and
+ * returns null when only settings would be saved, so automatic backups of an empty
+ * install do not push older backups with real data out of the prune window.
+ */
+export async function createBackup(
+  opts: { skipWithoutUserData?: boolean } = {},
+): Promise<string | null> {
   initBackupDir();
 
   const { serverUrl, primaryServerUrl, username } = authStore.getState();
@@ -298,10 +337,19 @@ export async function createBackup(): Promise<void> {
     bookmarksMeta = await writeBackupDataset(bookmarksFileName(stem), bookmarks, bookmarkCount);
   }
 
-  if (!scrobblesMeta && !mbidMeta && !exclusionsMeta && !bookmarksMeta) return;
+  if (opts.skipWithoutUserData && !scrobblesMeta && !mbidMeta && !exclusionsMeta && !bookmarksMeta) {
+    return null;
+  }
 
-  const meta: BackupMetaV6 = {
-    version: 6,
+  const snapshot = collectSettingsSnapshot();
+  const settingsMeta = await writeBackupDataset(
+    settingsFileName(stem),
+    snapshot,
+    Object.keys(snapshot.stores).length,
+  );
+
+  const meta: BackupMetaV7 = {
+    version: 7,
     createdAt: new Date().toISOString(),
     serverUrl: identityUrl,
     username,
@@ -312,13 +360,15 @@ export async function createBackup(): Promise<void> {
     mbidOverrides: mbidMeta,
     scrobbleExclusions: exclusionsMeta,
     bookmarks: bookmarksMeta,
+    settings: settingsMeta,
   };
 
   const metaFile = new File(backupDir, metaFileName(stem));
-  metaFile.write(JSON.stringify(meta));
+  await metaFile.write(JSON.stringify(meta));
 
   const identityKey = makeBackupIdentityKey(identityUrl, username);
   backupStore.getState().setLastBackupTime(identityKey, Date.now());
+  return stem;
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,15 +397,19 @@ export async function listBackups(
       const raw = await metaFile.text();
       const meta: BackupMeta = JSON.parse(raw);
 
-      if (meta.version !== 3 && meta.version !== 4 && meta.version !== 5 && meta.version !== 6) continue;
+      if (
+        meta.version !== 3 && meta.version !== 4 && meta.version !== 5
+        && meta.version !== 6 && meta.version !== 7
+      ) continue;
 
       const stem = name.replace(/\.meta\.json$/, '');
 
       const hasScrobbles = meta.scrobbles && new File(backupDir, scrobblesFileName(stem)).exists;
       const hasMbid = meta.mbidOverrides && new File(backupDir, mbidFileName(stem)).exists;
       const hasExclusions = meta.scrobbleExclusions && new File(backupDir, exclusionsFileName(stem)).exists;
-      const hasBookmarks = (meta.version === 6) && meta.bookmarks && new File(backupDir, bookmarksFileName(stem)).exists;
-      if (!hasScrobbles && !hasMbid && !hasExclusions && !hasBookmarks) continue;
+      const hasBookmarks = 'bookmarks' in meta && meta.bookmarks && new File(backupDir, bookmarksFileName(stem)).exists;
+      const hasSettings = 'settings' in meta && !!meta.settings && new File(backupDir, settingsFileName(stem)).exists;
+      if (!hasScrobbles && !hasMbid && !hasExclusions && !hasBookmarks && !hasSettings) continue;
 
       all.push({
         createdAt: meta.createdAt,
@@ -365,14 +419,16 @@ export async function listBackups(
         mbidOverrideSizeBytes: meta.mbidOverrides?.sizeBytes ?? 0,
         scrobbleExclusionCount: meta.scrobbleExclusions?.itemCount ?? 0,
         scrobbleExclusionSizeBytes: meta.scrobbleExclusions?.sizeBytes ?? 0,
-        bookmarkCount: meta.version === 6 ? (meta.bookmarks?.itemCount ?? 0) : 0,
-        bookmarkSizeBytes: meta.version === 6 ? (meta.bookmarks?.sizeBytes ?? 0) : 0,
+        bookmarkCount: 'bookmarks' in meta ? (meta.bookmarks?.itemCount ?? 0) : 0,
+        bookmarkSizeBytes: 'bookmarks' in meta ? (meta.bookmarks?.sizeBytes ?? 0) : 0,
+        hasSettings,
+        settingsSizeBytes: 'settings' in meta ? (meta.settings?.sizeBytes ?? 0) : 0,
         stem,
-        serverUrl: meta.version === 4 || meta.version === 5 || meta.version === 6 ? meta.serverUrl : null,
-        username: meta.version === 4 || meta.version === 5 || meta.version === 6 ? meta.username : null,
-        deviceId: (meta.version === 5 || meta.version === 6) ? meta.deviceId : null,
-        deviceName: (meta.version === 5 || meta.version === 6) ? meta.deviceName : null,
-        deviceLabel: (meta.version === 5 || meta.version === 6) ? meta.deviceLabel : null,
+        serverUrl: 'serverUrl' in meta ? meta.serverUrl : null,
+        username: 'serverUrl' in meta ? meta.username : null,
+        deviceId: 'deviceId' in meta ? meta.deviceId : null,
+        deviceName: 'deviceId' in meta ? meta.deviceName : null,
+        deviceLabel: 'deviceId' in meta ? meta.deviceLabel : null,
       });
     } catch {
       continue;
@@ -414,6 +470,7 @@ export async function listBackups(
 export async function restoreBackup(
   entry: BackupEntry,
   mode: RestoreMode = 'replace',
+  opts: { settings?: boolean } = {},
 ): Promise<RestoreCounts> {
   let scrobbleCount = 0;
   let scrobbleSkipped = 0;
@@ -423,6 +480,7 @@ export async function restoreBackup(
   let scrobbleExclusionSkipped = 0;
   let bookmarkCount = 0;
   let bookmarkSkipped = 0;
+  let settingsApplied = 0;
 
   // A backup taken before the server's 0.64 upgrade carries the retired ids. On an install
   // the re-key has already converted, convert them on the way in; otherwise the pass's own
@@ -538,12 +596,187 @@ export async function restoreBackup(
     }
   }
 
+  // Settings last, and always per key whatever the mode: they are preferences, not records.
+  if (opts.settings && entry.hasSettings) {
+    const dataFile = new File(backupDir, settingsFileName(entry.stem));
+    if (!dataFile.exists) {
+      throw new Error('Settings backup data file not found');
+    }
+    const json = await decompressFromFile(dataFile.uri);
+    const { serverUrl, primaryServerUrl } = authStore.getState();
+    const currentUrl = primaryServerUrl ?? serverUrl;
+    const sameServer = !!entry.serverUrl && !!currentUrl && serverUrlsMatch(entry.serverUrl, currentUrl);
+    settingsApplied = (await applySettingsSnapshot(JSON.parse(json), { sameServer })).applied;
+  }
+
   return {
     scrobbleCount, scrobbleSkipped,
     mbidOverrideCount, mbidOverrideSkipped,
     scrobbleExclusionCount, scrobbleExclusionSkipped,
     bookmarkCount, bookmarkSkipped,
+    settingsApplied,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Export and import as one file                                      */
+/* ------------------------------------------------------------------ */
+
+/** Envelope keys are the meta's dataset keys; scrobbles is the only array dataset. */
+const EXPORT_DATASETS = [
+  { key: 'scrobbles', fileName: scrobblesFileName, isArray: true },
+  { key: 'mbidOverrides', fileName: mbidFileName, isArray: false },
+  { key: 'scrobbleExclusions', fileName: exclusionsFileName, isArray: false },
+  { key: 'bookmarks', fileName: bookmarksFileName, isArray: false },
+  { key: 'settings', fileName: settingsFileName, isArray: false },
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Writes the backup `stem` as one gzip file in the cache and returns its URI. The envelope
+ * is built from the stored JSON text, which the app wrote with JSON.stringify, so nothing is
+ * parsed and re-serialised. Throws when the meta or a dataset it lists is missing.
+ */
+export async function exportBackupFile(stem: string): Promise<string> {
+  const metaFile = new File(backupDir, metaFileName(stem));
+  if (!metaFile.exists) {
+    throw new Error('Backup meta file not found');
+  }
+  const metaText = await metaFile.text();
+  const meta: Record<string, unknown> = JSON.parse(metaText);
+
+  const datasets: string[] = [];
+  for (const { key, fileName } of EXPORT_DATASETS) {
+    if (!meta[key]) continue;
+    const dataFile = new File(backupDir, fileName(stem));
+    if (!dataFile.exists) {
+      throw new Error(`Backup data file not found: ${key}`);
+    }
+    datasets.push(`${JSON.stringify(key)}:${await decompressFromFile(dataFile.uri)}`);
+  }
+  const envelope = `{"format":${JSON.stringify(EXPORT_FORMAT)},"formatVersion":${EXPORT_FORMAT_VERSION},`
+    + `"stem":${JSON.stringify(stem)},"meta":${metaText},"datasets":{${datasets.join(',')}}}`;
+
+  const exportDir = new Directory(Paths.cache, 'backup-export');
+  if (exportDir.exists) exportDir.delete();
+  exportDir.create();
+  const exportFile = new File(exportDir, `substreamer-${stem}.json.gz`);
+  await compressToFile(envelope, exportFile.uri);
+  return exportFile.uri;
+}
+
+type CheckedEnvelope =
+  | { status: 'invalid' | 'newer' }
+  | { status: 'ok'; stem: unknown; meta: Record<string, unknown>; datasets: Record<string, unknown> };
+
+function checkEnvelope(envelope: unknown): CheckedEnvelope {
+  if (!isRecord(envelope) || envelope.format !== EXPORT_FORMAT || !isRecord(envelope.meta)) {
+    return { status: 'invalid' };
+  }
+  const { formatVersion, meta, datasets } = envelope;
+  if (typeof formatVersion !== 'number' || typeof meta.version !== 'number') return { status: 'invalid' };
+  if (formatVersion > EXPORT_FORMAT_VERSION || meta.version > LATEST_META_VERSION) return { status: 'newer' };
+  // Below v4 a meta has no identity, and filtered listings never show it.
+  if (formatVersion < 1 || meta.version < 4 || !Number.isInteger(meta.version)) return { status: 'invalid' };
+  if (
+    typeof meta.createdAt !== 'string' || typeof meta.serverUrl !== 'string'
+    || typeof meta.username !== 'string' || !isRecord(datasets)
+  ) {
+    return { status: 'invalid' };
+  }
+
+  let datasetCount = 0;
+  for (const { key, isArray } of EXPORT_DATASETS) {
+    const entry = meta[key];
+    if (entry == null) continue;
+    const data = datasets[key];
+    if (
+      !isRecord(entry) || typeof entry.itemCount !== 'number'
+      || (isArray ? !Array.isArray(data) : !isRecord(data))
+    ) {
+      return { status: 'invalid' };
+    }
+    datasetCount++;
+  }
+  if (datasetCount === 0) return { status: 'invalid' };
+  return { status: 'ok', stem: envelope.stem, meta, datasets };
+}
+
+async function findBackup(stem: string): Promise<BackupEntry | null> {
+  const { current } = await listBackups();
+  return current.find((entry) => entry.stem === stem) ?? null;
+}
+
+function importVisibility(entry: BackupEntry): ImportVisibility {
+  const { serverUrl, primaryServerUrl, username } = authStore.getState();
+  const identityUrl = primaryServerUrl ?? serverUrl;
+  if (!identityUrl || !username) return 'loggedOut';
+  if (!entry.username || !usernamesMatch(entry.username, username)) return 'hidden';
+  return entry.serverUrl && serverUrlsMatch(entry.serverUrl, identityUrl) ? 'current' : 'other';
+}
+
+/**
+ * Lets the user pick an exported file and adds it to the backups folder, where the restore
+ * sheet lists it. A pick that fails resolves as canceled, like a user cancel. A backup whose
+ * stem is already present is not written again; its existing entry is returned.
+ */
+export async function importBackupFile(): Promise<ImportResult> {
+  const picked = await File.pickFileAsync();
+  if (picked.canceled) return { status: 'canceled' };
+  // `size` is 0 when the picker cannot tell; the local copy is checked again below.
+  if (picked.result.size > MAX_IMPORT_BYTES) return { status: 'tooLarge' };
+
+  // The picked URI can be an Android content URI, which expo-gzip cannot read.
+  const importDir = new Directory(Paths.cache, 'backup-import');
+  if (!importDir.exists) importDir.create();
+  const localCopy = new File(importDir, 'import.gz');
+  try {
+    await picked.result.copy(localCopy, { overwrite: true });
+    if (localCopy.size > MAX_IMPORT_BYTES) return { status: 'tooLarge' };
+
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(await decompressFromFile(localCopy.uri));
+    } catch {
+      return { status: 'invalid' };
+    }
+    const checked = checkEnvelope(envelope);
+    if (checked.status !== 'ok') return { status: checked.status };
+
+    const stem = typeof checked.stem === 'string' && STEM_PATTERN.test(checked.stem)
+      ? checked.stem
+      : `backup-${makeTimestamp()}-import`;
+
+    initBackupDir();
+    const metaFile = new File(backupDir, metaFileName(stem));
+    if (metaFile.exists) {
+      const existing = await findBackup(stem);
+      if (existing) {
+        return { status: 'imported', entry: existing, visibility: importVisibility(existing), alreadyPresent: true };
+      }
+    }
+
+    const meta = { ...checked.meta };
+    for (const { key, fileName } of EXPORT_DATASETS) {
+      const datasetMeta = meta[key] as BackupDatasetMeta | null | undefined;
+      if (datasetMeta == null) continue;
+      meta[key] = await writeBackupDataset(fileName(stem), checked.datasets[key], datasetMeta.itemCount);
+    }
+    // Last: a backup lists only once its meta exists, and startup cleanup removes
+    // datasets left without one, so an interrupted import leaves nothing behind.
+    await metaFile.write(JSON.stringify(meta));
+
+    const entry = await findBackup(stem);
+    if (!entry) throw new Error('Imported backup is not listed');
+    return { status: 'imported', entry, visibility: importVisibility(entry), alreadyPresent: false };
+  } finally {
+    try {
+      if (localCopy.exists) localCopy.delete();
+    } catch { /* best-effort: the cache folder is the system's to clear */ }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -592,6 +825,7 @@ export async function pruneBackups(keep = MAX_BACKUPS): Promise<void> {
       mbidFileName(entry.stem),
       exclusionsFileName(entry.stem),
       bookmarksFileName(entry.stem),
+      settingsFileName(entry.stem),
     ];
     for (const name of filesToRemove) {
       try {
@@ -638,7 +872,7 @@ async function cleanUpOrphanedFiles(): Promise<void> {
     if (name.endsWith('.tmp')) continue;
     if (name.endsWith('.meta.json')) continue;
 
-    const stem = name.replace(/\.(scrobbles|mbid|exclusions|bookmarks)\.gz$/, '');
+    const stem = name.replace(/\.(scrobbles|mbid|exclusions|bookmarks|settings)\.gz$/, '');
     if (stem !== name && !metaStems.has(stem)) {
       try { new File(backupDir, name).delete(); } catch { /* best-effort */ }
     }
@@ -666,7 +900,7 @@ export async function runAutoBackupIfNeeded(): Promise<void> {
     const now = Date.now();
     if (lastBackupTime && now - lastBackupTime < AUTO_BACKUP_INTERVAL_MS) return;
 
-    await createBackup();
+    await createBackup({ skipWithoutUserData: true });
     await pruneBackups();
   } catch {
     /* Auto-backup is best-effort; don't crash the app on failure.
@@ -729,7 +963,7 @@ export async function migrateV4BackupMetas(
         scrobbleExclusions: meta.scrobbleExclusions,
       };
 
-      metaFile.write(JSON.stringify(upgraded));
+      await metaFile.write(JSON.stringify(upgraded));
       migrated++;
     } catch {
       continue;
@@ -782,7 +1016,7 @@ export async function migrateV3BackupMetas(
         scrobbleExclusions: meta.scrobbleExclusions,
       };
 
-      metaFile.write(JSON.stringify(upgraded));
+      await metaFile.write(JSON.stringify(upgraded));
       migrated++;
     } catch {
       continue;

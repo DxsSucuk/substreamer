@@ -37,6 +37,11 @@ jest.mock('../../services/navidromeReid/reidSession', () => ({
   beginReidSession: (...args: unknown[]) => mockBeginReidSession(...args),
 }));
 
+const mockImportBackupFile = jest.fn();
+jest.mock('../../services/backupService', () => ({
+  importBackupFile: (...args: unknown[]) => mockImportBackupFile(...args),
+}));
+
 jest.mock('../../components/LanguageSelector', () => ({ LanguageSelector: () => null }));
 jest.mock('../../components/WaveformLogo', () => ({ __esModule: true, default: () => null }));
 jest.mock('../../components/CertificatePromptModal', () => ({
@@ -158,5 +163,82 @@ describe('LoginScreen re-key decision', () => {
 
     finish();
     await waitFor(() => expect(authStore.getState().isLoggedIn).toBe(true));
+  });
+});
+
+describe('LoginScreen backup import', () => {
+  const field = (screen: ReturnType<typeof render>, key: string) =>
+    screen.getByPlaceholderText(i18n.t(key)).props.value;
+
+  it('fills in the server and username from the backup, never the password', async () => {
+    mockImportBackupFile.mockResolvedValue({
+      status: 'imported',
+      visibility: 'loggedOut',
+      alreadyPresent: false,
+      entry: { serverUrl: 'https://music.example', username: 'alice' },
+    });
+    const screen = render(<LoginScreen />);
+    fireEvent.changeText(screen.getByPlaceholderText(i18n.t('loginServerPlaceholder')), 'typed.example');
+
+    fireEvent.press(screen.getByText(i18n.t('importBackupLogin')));
+
+    expect(await screen.findByText(i18n.t('backupImportedLoginHint'))).toBeTruthy();
+    expect(field(screen, 'loginServerPlaceholder')).toBe('https://music.example');
+    expect(field(screen, 'username')).toBe('alice');
+    expect(field(screen, 'password')).toBe('');
+    expect(authStore.getState().isLoggedIn).toBe(false);
+  });
+
+  it('replaces an earlier error with the hint', async () => {
+    mockImportBackupFile.mockResolvedValue({
+      status: 'imported',
+      visibility: 'loggedOut',
+      alreadyPresent: true,
+      entry: { serverUrl: 'https://music.example', username: 'alice' },
+    });
+    const screen = render(<LoginScreen />);
+    fireEvent.press(screen.getByText(i18n.t('logIn')));
+    expect(screen.getByText(i18n.t('fillAllFields'))).toBeTruthy();
+
+    fireEvent.press(screen.getByText(i18n.t('importBackupLogin')));
+
+    expect(await screen.findByText(i18n.t('backupImportedLoginHint'))).toBeTruthy();
+    expect(screen.queryByText(i18n.t('fillAllFields'))).toBeNull();
+  });
+
+  it.each([
+    ['invalid', 'backupImportInvalid'],
+    ['newer', 'backupImportNewer'],
+    ['tooLarge', 'backupImportTooLarge'],
+  ])('shows why a %s file was not imported, leaving the fields alone', async (status, key) => {
+    mockImportBackupFile.mockResolvedValue({ status });
+    const screen = render(<LoginScreen />);
+    fireEvent.changeText(screen.getByPlaceholderText(i18n.t('username')), 'bob');
+
+    fireEvent.press(screen.getByText(i18n.t('importBackupLogin')));
+
+    expect(await screen.findByText(i18n.t(key))).toBeTruthy();
+    expect(field(screen, 'username')).toBe('bob');
+  });
+
+  it('shows a failure when the import throws', async () => {
+    mockImportBackupFile.mockRejectedValue(new Error('disk full'));
+    const screen = render(<LoginScreen />);
+
+    fireEvent.press(screen.getByText(i18n.t('importBackupLogin')));
+
+    expect(await screen.findByText(i18n.t('backupImportFailedMessage'))).toBeTruthy();
+  });
+
+  it('changes nothing when the pick is canceled', async () => {
+    mockImportBackupFile.mockResolvedValue({ status: 'canceled' });
+    const screen = render(<LoginScreen />);
+    fireEvent.changeText(screen.getByPlaceholderText(i18n.t('username')), 'bob');
+
+    fireEvent.press(screen.getByText(i18n.t('importBackupLogin')));
+
+    await waitFor(() => expect(mockImportBackupFile).toHaveBeenCalled());
+    expect(field(screen, 'username')).toBe('bob');
+    expect(screen.queryByText(i18n.t('backupImportedLoginHint'))).toBeNull();
   });
 });

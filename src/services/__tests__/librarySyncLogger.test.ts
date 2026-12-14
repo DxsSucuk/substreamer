@@ -3,6 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import {
   LIBRARY_SYNC_DIAG_FLAG_FILE,
   LIBRARY_SYNC_DIAG_LOG_FILE,
+  LIBRARY_SYNC_DIAG_OLD_LOG_FILE,
   flushLibrarySyncLog,
   logLibrarySync,
   readLibrarySyncLogFlag,
@@ -12,6 +13,7 @@ import {
 
 // eslint-disable-next-line no-var
 var mockFiles: Map<string, string>;
+let mockWriteError: Error | null = null;
 jest.mock('expo-file-system', () => {
   mockFiles = new Map<string, string>();
   class MockFile {
@@ -31,23 +33,41 @@ jest.mock('expo-file-system', () => {
     create() {
       if (!mockFiles.has(this.name)) mockFiles.set(this.name, '');
     }
-    write(text: string, opts?: { append?: boolean }) {
+    // Async like the real API: the write lands a macrotask after the call.
+    async write(text: string, opts?: { append?: boolean }) {
+      await new Promise((r) => setTimeout(r, 0));
+      if (mockWriteError) throw mockWriteError;
       mockFiles.set(this.name, opts?.append ? (mockFiles.get(this.name) ?? '') + text : text);
+    }
+    writeSync(text: string) {
+      mockFiles.set(this.name, text);
     }
     delete() {
       mockFiles.delete(this.name);
     }
-    move(dest: { name: string }) {
+    // Like the real API, a move repoints this File at the destination.
+    async move(dest: { name: string }) {
       mockFiles.set(dest.name, mockFiles.get(this.name) ?? '');
       mockFiles.delete(this.name);
+      this.name = dest.name;
     }
   }
   return { File: MockFile, Paths: { document: '/doc' } };
 });
 
+let unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+
 beforeEach(() => {
   mockFiles.clear();
+  mockWriteError = null;
   setLibrarySyncLogFlag(false);
+  unhandled = [];
+  process.on('unhandledRejection', onUnhandled);
+});
+
+afterEach(() => {
+  process.off('unhandledRejection', onUnhandled);
 });
 
 describe('librarySyncLogger', () => {
@@ -61,7 +81,7 @@ describe('librarySyncLogger', () => {
   });
 
   it('writes buffered lines once enabled', async () => {
-    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).write('');
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
     readLibrarySyncLogFlag();
 
     logLibrarySync('run start reason=test');
@@ -74,7 +94,7 @@ describe('librarySyncLogger', () => {
   });
 
   it('appends rather than rewriting, so a long sync does not re-move the whole file', async () => {
-    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).write('');
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
     readLibrarySyncLogFlag();
 
     logLibrarySync('first');
@@ -88,7 +108,7 @@ describe('librarySyncLogger', () => {
   });
 
   it('drops buffered lines when logging is switched off', async () => {
-    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).write('');
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
     readLibrarySyncLogFlag();
     logLibrarySync('buffered');
 
@@ -101,8 +121,34 @@ describe('librarySyncLogger', () => {
 
   it('reports the flag from disk, so a session that never opened Logging still logs', () => {
     expect(readLibrarySyncLogFlag()).toBe(false);
-    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).write('');
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
     expect(readLibrarySyncLogFlag()).toBe(true);
+  });
+
+  it('rotates a full log and starts a fresh active log with the new batch', async () => {
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
+    readLibrarySyncLogFlag();
+    const full = 'x'.repeat(4 * 1024 * 1024);
+    mockFiles.set(LIBRARY_SYNC_DIAG_LOG_FILE, full);
+    mockFiles.set(LIBRARY_SYNC_DIAG_OLD_LOG_FILE, 'older rotation');
+
+    logLibrarySync('after rotation');
+    await flushLibrarySyncLog();
+
+    expect(mockFiles.get(LIBRARY_SYNC_DIAG_OLD_LOG_FILE)).toBe(full);
+    expect(mockFiles.get(LIBRARY_SYNC_DIAG_LOG_FILE)).toMatch(/^\[[^\]]+\] after rotation\n$/);
+  });
+
+  it('swallows a rejected write', async () => {
+    new File(Paths.document, LIBRARY_SYNC_DIAG_FLAG_FILE).writeSync('');
+    readLibrarySyncLogFlag();
+    mockWriteError = new Error('disk full');
+
+    logLibrarySync('lost');
+    await flushLibrarySyncLog();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(unhandled).toEqual([]);
   });
 });
 

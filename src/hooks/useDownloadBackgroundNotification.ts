@@ -3,6 +3,10 @@ import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
+import {
+  hasNotificationPermission,
+  requestNotificationPermissionOnce,
+} from '../services/notificationPermissionService';
 import { musicCacheStore } from '../store/musicCacheStore';
 
 const CHANNEL_ID = 'downloads';
@@ -25,18 +29,28 @@ Notifications.setNotificationHandler({
   }),
 });
 
+function hasActiveDownloads(): boolean {
+  return musicCacheStore.getState().downloadQueue
+    .some((q) => q.status === 'queued' || q.status === 'downloading');
+}
+
 export function useDownloadBackgroundNotification() {
   const { t } = useTranslation();
   const notificationId = useRef<string | null>(null);
 
   useEffect(() => {
+    // Ask while the app is visible, when downloads start or are found on return.
+    if (hasActiveDownloads()) requestNotificationPermissionOnce();
+    const unsubscribe = musicCacheStore.subscribe(() => {
+      if (hasActiveDownloads()) requestNotificationPermissionOnce();
+    });
+
     const sub = AppState.addEventListener('change', async (next) => {
-      const hasActive = musicCacheStore.getState().downloadQueue
-        .some((q) => q.status === 'queued' || q.status === 'downloading');
+      const hasActive = hasActiveDownloads();
+      if (next === 'active' && hasActive) requestNotificationPermissionOnce();
 
       if (next === 'background' && hasActive) {
-        const { granted } = await Notifications.requestPermissionsAsync();
-        if (!granted) return;
+        if (!(await hasNotificationPermission())) return;
 
         notificationId.current = await Notifications.scheduleNotificationAsync({
           content: {
@@ -52,6 +66,9 @@ export function useDownloadBackgroundNotification() {
       }
     });
 
-    return () => sub.remove();
+    return () => {
+      unsubscribe();
+      sub.remove();
+    };
   }, [t]);
 }

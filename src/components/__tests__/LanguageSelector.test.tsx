@@ -16,12 +16,18 @@ jest.mock('../../hooks/useTheme', () => ({
 }));
 
 const mockChangeLanguage = jest.fn().mockResolvedValue(undefined);
+// Stands in for the real resolver: the stored choice, else a German device.
+const mockGetInitialLocale = jest.fn(() => {
+  const { localeStore: store } = require('../../store/localeStore');
+  return store.getState().locale ?? 'de';
+});
 
 jest.mock('../../i18n', () => ({
   i18n: {
     language: 'en',
     changeLanguage: (...args: unknown[]) => mockChangeLanguage(...args),
   },
+  getInitialLocale: () => mockGetInitialLocale(),
 }));
 
 let sheetOnClose: (() => void) | null = null;
@@ -107,14 +113,14 @@ describe('LanguageSelector', () => {
     expect(mockChangeLanguage).toHaveBeenCalledWith('en');
   });
 
-  it('selecting "Device default" sets locale to null and calls changeLanguage with "en"', () => {
+  it('selecting "Device default" sets locale to null and switches to the device language', () => {
     localeStore.setState({ locale: 'en' });
     const { getByText, getAllByText } = render(<LanguageSelector />);
     fireEvent.press(getByText('Language'));
     const defaults = getAllByText('Device default');
     fireEvent.press(defaults[defaults.length - 1]);
     expect(localeStore.getState().locale).toBeNull();
-    expect(mockChangeLanguage).toHaveBeenCalledWith('en');
+    expect(mockChangeLanguage).toHaveBeenCalledWith('de');
   });
 
   it('closes sheet after selecting a language', () => {

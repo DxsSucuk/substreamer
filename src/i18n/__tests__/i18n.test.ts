@@ -22,14 +22,16 @@ jest.mock('@formatjs/intl-datetimeformat/locale-data/es.js', () => {});
 jest.mock('@formatjs/intl-datetimeformat/locale-data/it.js', () => {});
 
 // Mock expo-localization
+let mockDeviceLanguage = 'en';
 jest.mock('expo-localization', () => ({
-  getLocales: () => [{ languageCode: 'en' }],
+  getLocales: () => [{ languageCode: mockDeviceLanguage }],
 }));
 
 // Mock kvStorage for the localeStore persistence layer
 jest.mock('../../store/persistence/kvStorage', () => require('../../store/persistence/__mocks__/kvStorage'));
 
-import i18n from '../i18n';
+import i18n, { getInitialLocale } from '../i18n';
+import { localeStore } from '../../store/localeStore';
 
 describe('i18n', () => {
   it('is initialized after import', () => {
@@ -116,5 +118,30 @@ describe('i18n', () => {
     // backend to attempt loading.
     await i18n.loadLanguages('fr');
     expect(i18n.t('home')).toBe('Home');
+  });
+});
+
+describe('getInitialLocale', () => {
+  afterEach(() => {
+    mockDeviceLanguage = 'en';
+    localeStore.setState({ locale: null });
+  });
+
+  it('uses the device locale when no language was chosen', () => {
+    mockDeviceLanguage = 'de';
+    localeStore.setState({ locale: null });
+    expect(getInitialLocale()).toBe('de');
+  });
+
+  it('uses the chosen language over the device locale', () => {
+    mockDeviceLanguage = 'de';
+    localeStore.setState({ locale: 'fr' });
+    expect(getInitialLocale()).toBe('fr');
+  });
+
+  it('falls back to English for an unsupported device locale', () => {
+    mockDeviceLanguage = 'xx';
+    localeStore.setState({ locale: null });
+    expect(getInitialLocale()).toBe('en');
   });
 });

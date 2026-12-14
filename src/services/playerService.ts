@@ -114,14 +114,12 @@ function reportPlay(trackIndex: number): void {
 /* ------------------------------------------------------------------ */
 
 /**
- * Apply persisted settings + remote controls and attach the RNQP event
- * listeners that push native state into the Zustand store. The engine is
- * already configured by `playerBootstrap.ts`. Idempotent — safe to call from
- * both the UI boot AND the headless CarPlay/Siri boot.
+ * Push the persisted playback settings, remote controls, equalizer and
+ * ReplayGain to the engine. A no-op before `initPlayer`, which applies them
+ * itself.
  */
-export async function initPlayer(): Promise<void> {
-  if (isPlayerReady) return;
-  isPlayerReady = true;
+export async function applyPlayerSettings(): Promise<void> {
+  if (!isPlayerReady) return;
 
   // Lock-screen / notification skip buttons (track vs interval) from settings.
   await updateRemoteCapabilities();
@@ -148,6 +146,19 @@ export async function initPlayer(): Promise<void> {
   // ReplayGain loudness normalisation (off / track / album) — also not restored
   // natively across restarts, so re-apply the persisted choice.
   await applyReplayGain();
+}
+
+/**
+ * Apply persisted settings + remote controls and attach the RNQP event
+ * listeners that push native state into the Zustand store. The engine is
+ * already configured by `playerBootstrap.ts`. Idempotent — safe to call from
+ * both the UI boot AND the headless CarPlay/Siri boot.
+ */
+export async function initPlayer(): Promise<void> {
+  if (isPlayerReady) return;
+  isPlayerReady = true;
+
+  await applyPlayerSettings();
 
   // --- Playback state → store ---
   tp.onStateChange((state) => {
@@ -775,6 +786,11 @@ export async function deleteEqualizerPreset(name: string): Promise<void> {
 /** The available presets (16 built-ins + user customs). */
 export function getEqualizerPresets(): ReturnType<typeof eq.getPresets> {
   return eq.getPresets();
+}
+
+/** Whether a preset (built-in or custom) of this name exists on this install. */
+export function hasEqualizerPreset(name: string): boolean {
+  return eq.getPresets().some((p) => p.name === name);
 }
 
 /** Clear the current error and re-attempt the errored track. */

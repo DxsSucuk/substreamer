@@ -3,7 +3,8 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { kvStorage } from './persistence';
 
-export type StorageLimitMode = 'none' | 'fixed';
+export const STORAGE_LIMIT_MODES = ['none', 'fixed'] as const;
+export type StorageLimitMode = (typeof STORAGE_LIMIT_MODES)[number];
 
 export interface StorageLimitState {
   limitMode: StorageLimitMode;

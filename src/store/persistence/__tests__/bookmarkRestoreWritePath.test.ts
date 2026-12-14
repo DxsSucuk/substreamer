@@ -66,6 +66,13 @@ jest.mock('expo-gzip', () => ({
 
 jest.mock('../kvStorage', () => require('../__mocks__/kvStorage'));
 
+// backupService imports settingsBackup, whose module graph (playerService,
+// autoOfflineService) reaches netinfo, which has no native bridge under Jest.
+jest.mock('../../../services/settingsBackup', () => ({
+  collectSettingsSnapshot: () => ({ schema: 1, stores: {} }),
+  applySettingsSnapshot: jest.fn(async () => ({ applied: 0, skipped: 0 })),
+}));
+
 // expo-device / expo-crypto have no bridge under Jest, and the stem carries the
 // device short id.
 jest.mock('../../deviceIdentityStore', () => ({
@@ -148,6 +155,8 @@ const backupEntry = (bookmarkCount: number): BackupEntry => ({
   scrobbleExclusionSizeBytes: 0,
   bookmarkCount,
   bookmarkSizeBytes: 100,
+  hasSettings: false,
+  settingsSizeBytes: 0,
   stem: STEM,
   serverUrl: TEST_SERVER,
   username: TEST_USER,
@@ -471,7 +480,7 @@ describe('createBackup — the bookmarks dataset', () => {
       k.endsWith('.meta.json'),
     );
     const meta = JSON.parse(metaEntry?.[1].content ?? '{}');
-    expect(meta.version).toBe(6);
+    expect(meta.version).toBe(7);
     expect(meta.bookmarks).toEqual({ itemCount: 1, sizeBytes: 64 });
   });
 
