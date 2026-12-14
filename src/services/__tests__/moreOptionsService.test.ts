@@ -846,7 +846,7 @@ describe('playMoreByArtist', () => {
 
     /* The offline artist sheet must emit a full `Child`, not a narrow projection —
      * the song-details modal renders fields well beyond the playback essentials. */
-    it('carries the full downloaded metadata, with album/coverArt still from the item', async () => {
+    it('carries the full downloaded metadata, with the song\'s own album and cover', async () => {
       const cachedSongs: Record<string, any> = {
         s1: {
           id: 's1', title: 'Song 1', artist: 'Artist A', album: 'Real Album',
@@ -862,7 +862,7 @@ describe('playMoreByArtist', () => {
       for (let i = 2; i <= 5; i++) {
         cachedSongs[`s${i}`] = { id: `s${i}`, title: `Song ${i}`, artist: 'Artist A', duration: 200, bytes: 1000 };
       }
-      // A PLAYLIST download: `album` must show the playlist, not the song's own album.
+      // A PLAYLIST download: the song keeps its own album and cover, not the playlist's.
       seedCache(
         { pl1: { itemId: 'pl1', name: 'Road Trip', coverArtId: 'plcover', songIds: Object.keys(cachedSongs) } },
         cachedSongs,
@@ -883,8 +883,8 @@ describe('playMoreByArtist', () => {
       expect(song.track).toBe(3);
       expect(song.year).toBe(1991);
       // The two overrides the item still owns.
-      expect(song.album).toBe('Road Trip');
-      expect(song.coverArt).toBe('plcover');
+      expect(song.album).toBe('Real Album');
+      expect(song.coverArt).toBe('songcover');
     });
   });
 });

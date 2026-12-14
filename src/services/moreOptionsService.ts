@@ -334,9 +334,9 @@ async function fetchAllArtistSongs(
 
   if (offline) {
     const state = musicCacheStore.getState();
-    // Match on the row (cheap) and build the full `Child` only for the hits. `album` and
-    // `coverArt` come from the containing item. A song held by several items (its album
-    // plus a playlist or the starred set) is taken once, from its album item when held.
+    // Match on the row (cheap) and build the full `Child` only for the hits. A song held
+    // by several items (its album plus a playlist or the starred set) is taken once. Album
+    // name and cover are the song's own; only its album item may supply them instead.
     const items = Object.values(state.cachedItems);
     const albumsFirst = [
       ...items.filter((item) => item.type === 'album'),
@@ -352,7 +352,11 @@ async function fetchAllArtistSongs(
         const envelope = getSongEnvelope(id);
         if (!envelope) continue;
         seen.add(id);
-        songs.push({ ...envelope, album: item.name, coverArt: item.coverArtId });
+        songs.push(
+          item.type === 'album'
+            ? { ...envelope, album: item.name, coverArt: item.coverArtId }
+            : envelope,
+        );
       }
     }
 
