@@ -16,8 +16,8 @@ jest.mock('../persistence/musicCacheTables', () => ({
   removeDownloadQueueItems: jest.fn(async () => undefined),
   updateDownloadQueueItem: jest.fn(),
   reorderDownloadQueue: jest.fn(),
-  markDownloadComplete: jest.fn(),
-  upsertCachedItem: jest.fn(),
+  markDownloadComplete: jest.fn(async () => undefined),
+  upsertCachedItem: jest.fn(async () => undefined),
   deleteCachedItem: jest.fn(),
   upsertCachedSong: jest.fn(),
   updateCachedSongBytes: jest.fn(async () => {}),
@@ -1594,6 +1594,8 @@ describe('revision', () => {
 
   it('does NOT bump when removeCachedItemSong is given an out-of-range position', async () => {
     musicCacheStore.getState().upsertCachedItem(makeItem('a', ['s1']), ['s1']);
+    // Let the setup write's trailing bump land first.
+    await new Promise((resolve) => setImmediate(resolve));
     const before = revision();
     await musicCacheStore.getState().removeCachedItemSong('a', 99);
     expect(revision()).toBe(before);
@@ -1647,5 +1649,47 @@ describe('removeQueueItems', () => {
     await musicCacheStore.getState().removeQueueItems([]);
 
     expect(mockRemoveDownloadQueueItems).not.toHaveBeenCalled();
+  });
+});
+
+describe('revision after the deferred row write', () => {
+  const tables = () =>
+    jest.requireMock('../persistence/musicCacheTables') as {
+      markDownloadComplete: jest.Mock;
+      upsertCachedItem: jest.Mock;
+    };
+
+  it('bumps again once markItemComplete\'s write has landed', async () => {
+    let land!: () => void;
+    tables().markDownloadComplete.mockImplementationOnce(
+      () => new Promise<void>((r) => { land = r; }),
+    );
+    musicCacheStore
+      .getState()
+      .markItemComplete('q1', makeItem('a', ['s1']), [makeSong('s1')], [
+        { songId: 's1', position: 1 },
+      ]);
+    const afterAction = revision();
+
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(revision()).toBe(afterAction + 1);
+  });
+
+  it('bumps again once upsertCachedItem\'s write has landed', async () => {
+    let land!: () => void;
+    tables().upsertCachedItem.mockImplementationOnce(
+      () => new Promise<void>((r) => { land = r; }),
+    );
+    musicCacheStore.getState().upsertCachedItem(makeItem('a', ['s1']), ['s1']);
+    const afterAction = revision();
+
+    land();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(revision()).toBe(afterAction + 1);
   });
 });

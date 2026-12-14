@@ -52,13 +52,13 @@ jest.mock('../persistence/musicCacheTables', () => ({
   deleteCachedItem: jest.fn(),
   deleteCachedSong: jest.fn(),
   insertDownloadQueueItem: jest.fn(),
-  markDownloadComplete: jest.fn(),
+  markDownloadComplete: jest.fn(async () => undefined),
   removeCachedItemSong: jest.fn(),
   removeDownloadQueueItem: jest.fn(),
   reorderCachedItemSongs: jest.fn(),
   reorderDownloadQueue: jest.fn(),
   updateDownloadQueueItem: jest.fn(),
-  upsertCachedItem: jest.fn(),
+  upsertCachedItem: jest.fn(async () => undefined),
   upsertCachedSong: jest.fn(),
 }));
 

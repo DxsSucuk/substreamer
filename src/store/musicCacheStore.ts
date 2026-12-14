@@ -499,7 +499,11 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
         }
       : item;
 
-    markDownloadComplete(queueId, itemToPersist, songs, edges, childBySongId);
+    // The row write is a deferred batch, so a list re-reading on the bump below can run
+    // before it lands. Bump once more after it has (the write never rejects).
+    void markDownloadComplete(queueId, itemToPersist, songs, edges, childBySongId).then(() =>
+      set((state) => bumped(state, {})),
+    );
 
     // New songIds from this run, in caller-supplied position order.
     const newSongIdsInOrder = [...edges]
@@ -534,8 +538,9 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
 
   upsertCachedItem: (item, songIds) => {
     // Optimistic-persist: fire the async row write; in-memory set() below is the
-    // source of truth for the UI and self-heals on next hydrate.
-    void upsertCachedItemRow(item);
+    // source of truth for the UI and self-heals on next hydrate. The trailing bump lets
+    // SQL-backed lists re-read once the deferred batch has landed.
+    void upsertCachedItemRow(item).then(() => set((state) => bumped(state, {})));
     set((state) => {
       const existing = state.cachedItems[item.itemId];
       const nextSongIds =

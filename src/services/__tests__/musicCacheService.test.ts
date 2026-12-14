@@ -259,7 +259,7 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
     // cached_items writes — stamp/clear derived-ness so the REAL-ref count and
     // orphan-pruning stay faithful (`derived: true` marks a partial grouping;
     // any explicit non-derived write upgrades it back to a real holder).
-    upsertCachedItem: jest.fn((item: { itemId: string; derived?: boolean }) => {
+    upsertCachedItem: jest.fn(async (item: { itemId: string; derived?: boolean }) => {
       if (item?.derived) derivedItems.add(item.itemId);
       else derivedItems.delete(item.itemId);
     }),
@@ -310,7 +310,7 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
     }),
     updateDownloadQueueItem: jest.fn(),
     reorderDownloadQueue: jest.fn(),
-    markDownloadComplete: jest.fn((queueId, item, songs, incomingEdges) => {
+    markDownloadComplete: jest.fn(async (queueId, item, songs, incomingEdges) => {
       queueSongs.delete(queueId);
       // An explicit finished download is a REAL holder.
       if (item?.derived) derivedItems.add(item.itemId);
