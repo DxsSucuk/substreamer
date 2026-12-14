@@ -17,7 +17,7 @@ jest.mock('../../services/subsonicService', () => ({
 
 import { getLyricsForTrack, type LyricsData } from '../../services/subsonicService';
 import { clearAllLyrics, deleteLyrics, loadLyrics, saveLyrics } from '../persistence/lyricsTable';
-import { lyricsStore } from '../lyricsStore';
+import { invalidateLyricsWrites, lyricsStore } from '../lyricsStore';
 import { offlineModeStore } from '../offlineModeStore';
 
 const mockGetLyrics = getLyricsForTrack as jest.MockedFunction<typeof getLyricsForTrack>;
@@ -331,5 +331,24 @@ describe('lyricsStore.clearLyrics', () => {
     expect(lyricsStore.getState().loading).toEqual({});
     expect(lyricsStore.getState().errors).toEqual({});
     expect(mockClearAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('lyricsStore — a fetch crossing a logout', () => {
+  it('writes nothing when the writes were invalidated while the request was in flight', async () => {
+    let answer!: (data: LyricsData) => void;
+    mockGetLyrics.mockImplementationOnce(
+      () => new Promise<LyricsData>((resolve) => { answer = resolve; }),
+    );
+    const pending = lyricsStore.getState().fetchLyrics('t-logout', 'Artist', 'Title');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    invalidateLyricsWrites();
+    answer({ synced: false, lines: [{ value: 'old account' }] } as unknown as LyricsData);
+    await pending;
+
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(lyricsStore.getState().entries['t-logout']).toBeUndefined();
   });
 });

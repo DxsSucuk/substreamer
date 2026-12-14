@@ -37,7 +37,7 @@ import { favoritesStore } from './favoritesStore';
 import { genreStore } from './genreStore';
 import { imageCacheStore } from './imageCacheStore';
 import { layoutPreferencesStore } from './layoutPreferencesStore';
-import { lyricsStore } from './lyricsStore';
+import { invalidateLyricsWrites, lyricsStore } from './lyricsStore';
 import { mbidOverrideStore } from './mbidOverrideStore';
 import { musicCacheStore } from './musicCacheStore';
 import { offlineModeStore } from './offlineModeStore';
@@ -243,6 +243,7 @@ export async function resetAllStores(): Promise<void> {
   // below re-initialises them, which re-arms the listeners against the empty caches.
   teardownMusicCache();
   teardownImageCache();
+  invalidateLyricsWrites();
   // Module-scope flags in favoritesSyncService: zustand's `getInitialState()` returns a
   // memoised object and never re-runs the store initializer, so the reset loop below
   // cannot clear them.

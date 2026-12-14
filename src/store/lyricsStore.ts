@@ -9,6 +9,14 @@ import { withTimeout } from '../utils/withTimeout';
 /** Hard budget for a single lyrics fetch (OpenSubsonic + classic fallback). */
 const FETCH_TIMEOUT_MS = 15_000;
 
+// Bumped at logout. A server fetch started before the bump must not write its result
+// into the tables the logout has just reset for the next account.
+let writeGeneration = 0;
+
+export function invalidateLyricsWrites(): void {
+  writeGeneration++;
+}
+
 export type LyricsErrorKind = 'timeout' | 'error';
 
 interface LyricsState {
@@ -73,11 +81,13 @@ export const lyricsStore = create<LyricsState>()((set, get) => {
     title?: string,
   ): Promise<LyricsData | null> => {
     if (offlineModeStore.getState().offlineMode) return null;
+    const generation = writeGeneration;
 
     const result = await withTimeout(
       async () => getLyricsForTrack(trackId, artist, title),
       FETCH_TIMEOUT_MS,
     );
+    if (generation !== writeGeneration) return null;
 
     if (result === 'timeout') {
       setError(trackId, 'timeout');

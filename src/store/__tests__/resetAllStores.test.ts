@@ -101,6 +101,14 @@ beforeEach(() => {
 });
 
 describe('resetAllStores', () => {
+  it('invalidates in-flight lyrics writes before the tables are reset', async () => {
+    const lyrics = require('../lyricsStore') as typeof import('../lyricsStore');
+    const invalidate = jest.spyOn(lyrics, 'invalidateLyricsWrites');
+    await resetAllStores();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    invalidate.mockRestore();
+  });
+
   it('clears SQLite storage', async () => {
     await resetAllStores();
     expect(clearKvStorage).toHaveBeenCalledTimes(1);
