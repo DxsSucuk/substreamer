@@ -2,9 +2,9 @@ name: Run Tests
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
 
 jobs:
   typecheck-and-test:
@@ -42,7 +42,7 @@ jobs:
         run: npx jest --ci --coverage --coverageReporters=json-summary --coverageReporters=text
 
       - name: Generate coverage badge
-        if: github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/main'
         run: |
           PCT=$(node -e "console.log(require('./coverage/coverage-summary.json').total.statements.pct)")
           if (( $(echo "$PCT >= 90" | bc -l) )); then COLOR="brightgreen"
@@ -54,7 +54,7 @@ jobs:
           curl -s "https://img.shields.io/badge/coverage-${PCT}%25-${COLOR}" > badges/coverage.svg
 
       - name: Commit badge
-        if: github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/main'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -65,7 +65,7 @@ jobs:
           fi
           git commit -m "ci: update coverage badge [skip ci]"
           for i in 1 2 3; do
-            git pull --rebase origin master && git push && exit 0
+            git pull --rebase origin main && git push && exit 0
             echo "Push attempt $i failed, retrying..."
             sleep 2
           done
