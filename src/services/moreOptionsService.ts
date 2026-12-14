@@ -442,6 +442,29 @@ export function sortArtistSongs(songs: readonly Child[]): Child[] {
 }
 
 /**
+ * Add all songs by an artist, in sortArtistSongs order, to the end of the play queue.
+ * No song count cap, like playAllByArtist.
+ */
+export async function addArtistToQueue(artistId: string, artistName: string): Promise<void> {
+  processingOverlayStore.getState().show(i18n.t('loading'));
+
+  try {
+    const songs = await fetchAllArtistSongs(artistId, artistName);
+    if (!songs) return;
+
+    const count = await addToQueue(sortArtistSongs(songs));
+    if (count > 0) {
+      processingOverlayStore.getState().showSuccess(i18n.t('itemQueued', { count }));
+    } else {
+      // addToQueue already reported that nothing was playable.
+      processingOverlayStore.getState().hide();
+    }
+  } catch {
+    processingOverlayStore.getState().showError(i18n.t('failedToLoadArtistSongs', { artist: artistName }));
+  }
+}
+
+/**
  * Play all songs by an artist. When shuffle is false, songs are in sortArtistSongs
  * order. No song count cap.
  */

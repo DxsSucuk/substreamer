@@ -100,6 +100,7 @@ jest.mock('../../store/layoutPreferencesStore', () => ({
 const mockOverlayShow = jest.fn();
 const mockOverlayShowSuccess = jest.fn();
 const mockOverlayShowError = jest.fn();
+const mockOverlayHide = jest.fn();
 
 jest.mock('../../store/processingOverlayStore', () => ({
   processingOverlayStore: {
@@ -107,6 +108,7 @@ jest.mock('../../store/processingOverlayStore', () => ({
       show: mockOverlayShow,
       showSuccess: mockOverlayShowSuccess,
       showError: mockOverlayShowError,
+      hide: mockOverlayHide,
     })),
   },
 }));
@@ -146,6 +148,7 @@ import {
   saveArtistTopSongsPlaylist,
   playMoreByArtist,
   playAllByArtist,
+  addArtistToQueue,
   sortArtistSongs,
   handleDownloadSong,
   handleRemoveSongDownload,
@@ -1208,5 +1211,74 @@ describe('offline artist songs held by several items', () => {
 
     const [, queue] = mockPlayTrack.mock.calls[0];
     expect(queue.map((s: any) => s.id)).toEqual(['s1']);
+  });
+});
+
+describe('addArtistToQueue', () => {
+  beforeEach(() => {
+    (offlineModeStore.getState as jest.Mock).mockReturnValue({ offlineMode: false });
+  });
+
+  it('adds the discography in listening order and reports the count', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }, { id: 'alb2' }] };
+    mockAlbumDetails = {
+      alb1: { album: { song: [
+        { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+      ] } },
+      alb2: { album: { song: [
+        { id: 'b1', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2019, track: 1 },
+      ] } },
+    };
+    mockAddToQueue.mockResolvedValueOnce(3);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockAddToQueue.mock.calls[0][0].map((s: any) => s.id)).toEqual(['b1', 'a1', 'a2']);
+    expect(mockOverlayShowSuccess).toHaveBeenCalledWith('3 items queued');
+  });
+
+  it('reports the count addToQueue returned, not the number of songs fetched', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [
+      { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 1 },
+      { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 2 },
+    ] } } };
+    mockAddToQueue.mockResolvedValueOnce(1);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowSuccess).toHaveBeenCalledWith('1 item queued');
+  });
+
+  it('closes the overlay without a success message when nothing was playable', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [
+      { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', track: 1 },
+    ] } } };
+    mockAddToQueue.mockResolvedValueOnce(0);
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowSuccess).not.toHaveBeenCalled();
+    expect(mockOverlayHide).toHaveBeenCalled();
+  });
+
+  it('adds nothing when the artist has no songs', async () => {
+    mockArtistParts = { albums: [{ id: 'alb1' }] };
+    mockAlbumDetails = { alb1: { album: { song: [] } } };
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockAddToQueue).not.toHaveBeenCalled();
+    expect(mockOverlayShowError).toHaveBeenCalledWith('No songs found by A');
+  });
+
+  it('shows an error when loading fails', async () => {
+    mockArtistParts = { throws: true };
+
+    await addArtistToQueue('ar1', 'A');
+
+    expect(mockOverlayShowError).toHaveBeenCalledWith('Failed to load A songs');
   });
 });

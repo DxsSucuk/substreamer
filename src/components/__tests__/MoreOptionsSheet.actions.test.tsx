@@ -426,6 +426,7 @@ describe('MoreOptionsSheet — options per entity (online, default source)', () 
       'Save Top Songs Playlist',
       'Play Similar Artists',
       'Play More by This Artist',
+      'Add to Queue',
       'Set MusicBrainz ID',
       'Exclude from Scrobbling',
     ]);
@@ -473,7 +474,12 @@ describe('MoreOptionsSheet — options in offline mode', () => {
 
   it('artist', () => {
     open(artistEntity);
-    expect(shownOptions()).toEqual(['Play More by This Artist', 'Set MusicBrainz ID', 'Exclude from Scrobbling']);
+    expect(shownOptions()).toEqual([
+      'Play More by This Artist',
+      'Add to Queue',
+      'Set MusicBrainz ID',
+      'Exclude from Scrobbling',
+    ]);
   });
 
   it('playlist', () => {

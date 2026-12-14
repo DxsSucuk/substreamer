@@ -25,6 +25,7 @@ import { useTheme } from '../hooks/useTheme';
 import { tabletLayoutStore } from '../store/tabletLayoutStore';
 import {
   addAlbumToQueue,
+  addArtistToQueue,
   addPlaylistToQueue,
   addSongToQueue,
   cancelDownload,
@@ -133,6 +134,7 @@ function hasAlbumLink(entity: MoreOptionsEntity): boolean {
 }
 
 function canAddToQueue(entity: MoreOptionsEntity): boolean {
+  if (entity.type === 'artist') return !isVariousArtists(entity.item.name);
   return entity.type === 'song' || entity.type === 'album' || entity.type === 'playlist';
 }
 
@@ -404,6 +406,9 @@ export function MoreOptionsSheet() {
           break;
         case 'playlist':
           await addPlaylistToQueue(entity.item as Playlist);
+          break;
+        case 'artist':
+          await addArtistToQueue(entity.item.id, entity.item.name);
           break;
       }
     } catch {

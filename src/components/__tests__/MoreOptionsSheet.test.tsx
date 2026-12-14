@@ -1,7 +1,7 @@
 jest.mock('../../store/persistence/kvStorage', () => require('../../store/persistence/__mocks__/kvStorage'));
 
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 
 /* ------------------------------------------------------------------ */
 /*  Mutable mock state (read through closures by the mocks below)      */
@@ -75,6 +75,7 @@ jest.mock('../../services/imageCacheService', () => ({
 
 jest.mock('../../services/moreOptionsService', () => ({
   addAlbumToQueue: jest.fn(),
+  addArtistToQueue: jest.fn(),
   addPlaylistToQueue: jest.fn(),
   addSongToQueue: jest.fn(),
   cancelDownload: jest.fn(),
@@ -95,7 +96,7 @@ jest.mock('../../services/moreOptionsService', () => ({
 jest.mock('../../services/musicCacheService', () => ({ deleteCachedItem: jest.fn() }));
 jest.mock('../../services/subsonicService', () => ({
   deletePlaylist: jest.fn(),
-  isVariousArtists: () => false,
+  isVariousArtists: (name: string | undefined) => name === 'Various Artists',
 }));
 jest.mock('../../services/serverCapabilityService', () => ({
   canUserShare: () => true,
@@ -302,5 +303,29 @@ describe('MoreOptionsSheet — isPlayerSource must not treat every non-default s
     showSong('player-phone-portrait');
     const { queryByText } = render(<MoreOptionsSheet />);
     expect(queryByText('Remove Download')).toBeTruthy();
+  });
+});
+
+describe('MoreOptionsSheet — Add to Queue for an artist', () => {
+  const { addArtistToQueue } = jest.requireMock('../../services/moreOptionsService') as {
+    addArtistToQueue: jest.Mock;
+  };
+
+  it('offers Add to Queue on an artist and queues its songs', async () => {
+    moreOptionsStore.getState().show({ type: 'artist', item: { id: 'ar1', name: 'Artist A' } } as never);
+    const { getByText } = render(<MoreOptionsSheet />);
+
+    await act(async () => {
+      fireEvent.press(getByText('Add to Queue'));
+    });
+
+    expect(addArtistToQueue).toHaveBeenCalledWith('ar1', 'Artist A');
+  });
+
+  it('does not offer Add to Queue on Various Artists', () => {
+    moreOptionsStore.getState().show({ type: 'artist', item: { id: 'va', name: 'Various Artists' } } as never);
+    const { queryByText } = render(<MoreOptionsSheet />);
+
+    expect(queryByText('Add to Queue')).toBeNull();
   });
 });
