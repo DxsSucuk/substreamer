@@ -61,6 +61,8 @@ let cachedKey: string | null = null;
 let cachedCoverArtKey: string | null = null;
 let cachedCoverArtSalt: string | null = null;
 let cachedCoverArtToken: string | null = null;
+// Bumped by clearApiCache so a digest started before the clear cannot write back old credentials.
+let coverArtAuthGeneration = 0;
 
 type LoginResult =
   | {
@@ -179,6 +181,7 @@ export function clearApiCache(): void {
   cachedCoverArtKey = null;
   cachedCoverArtSalt = null;
   cachedCoverArtToken = null;
+  coverArtAuthGeneration++;
 }
 
 /**
@@ -232,22 +235,29 @@ export async function ensureCoverArtAuth(): Promise<void> {
   const key = `${normalizeServerUrl(serverUrl)}|${username}|${legacyAuth}`;
   if (cachedCoverArtKey === key && cachedCoverArtToken) return;
 
+  // Salt and token are built in locals and published together: URL builders read them
+  // synchronously, so a half-written pair would be sent while the digest is pending.
+  const generation = coverArtAuthGeneration;
+  let salt: string | null = null;
+  let token: string;
   if (legacyAuth) {
-    cachedCoverArtSalt = null;
-    cachedCoverArtToken = 'enc:' + Array.from(password)
+    token = 'enc:' + Array.from(password)
       .map((c) => c.charCodeAt(0).toString(16).padStart(2, '0'))
       .join('');
   } else {
     const bytes = await getRandomBytesAsync(16);
-    cachedCoverArtSalt = Array.from(bytes)
+    salt = Array.from(bytes)
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
-    cachedCoverArtToken = await digestStringAsync(
+    token = await digestStringAsync(
       CryptoDigestAlgorithm.MD5,
-      password + cachedCoverArtSalt,
+      password + salt,
       { encoding: CryptoEncoding.HEX }
     );
   }
+  if (generation !== coverArtAuthGeneration) return ensureCoverArtAuth();
+  cachedCoverArtSalt = salt;
+  cachedCoverArtToken = token;
   cachedCoverArtKey = key;
 }
 
