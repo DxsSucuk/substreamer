@@ -328,6 +328,7 @@ function FilteredAlbumList({
       items={starredAlbums}
       toAlbum={starredItemOf}
       sortKeyOf={starredSortKeyOf}
+      replacesItems
       {...viewProps}
     />
   ) : (
@@ -335,6 +336,7 @@ function FilteredAlbumList({
       items={downloadedRows}
       toAlbum={albumListRowToAlbumID3}
       sortKeyOf={downloadedSortKeyOf}
+      replacesItems
       {...viewProps}
     />
   );

@@ -363,6 +363,14 @@ describe('ArtistListScreen — the Downloaded filter', () => {
 
 /** The favourites filter is A–Z, not newest-favourite-first: it is a LIBRARY tab view of
  *  the same list the keyset browse shows, so a filter toggle must not reorder it. */
+describe('ArtistListScreen — the favourites filter replaces its rows', () => {
+  it('turns off scroll anchoring for the favourites list', async () => {
+    render(<ArtistListScreen favoritesOnly />);
+    await waitFor(() => expect(latest().loading).toBe(false));
+    expect(latest().replacesItems).toBe(true);
+  });
+});
+
 describe('ArtistListScreen — the favourites filter is name-ordered', () => {
   it('orders A–Z regardless of when each artist was starred', async () => {
     await upsertArtists(db(), [

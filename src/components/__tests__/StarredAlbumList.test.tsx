@@ -5,7 +5,12 @@ jest.mock('../../store/persistence/kvStorage', () =>
 import React from 'react';
 import { render, act, waitFor } from '@testing-library/react-native';
 
-let albumProps: { items: { id: string }[]; onEndReached?: () => void; loading?: boolean };
+let albumProps: {
+  items: { id: string }[];
+  onEndReached?: () => void;
+  loading?: boolean;
+  replacesItems?: boolean;
+};
 jest.mock('../AlbumListView', () => ({
   AlbumListView: (p: typeof albumProps) => {
     albumProps = p;
@@ -46,6 +51,12 @@ describe('StarredAlbumList', () => {
     render(<StarredAlbumList downloadedOnly={false} includePartial={false} />);
     await waitFor(() => expect(albumProps.items).toHaveLength(3));
     expect(albumProps.items.map((a) => a.id)).toEqual(['lib-a', 'rem-a', 'lib-b']);
+  });
+
+  it('turns off scroll anchoring, since a reload replaces its rows', async () => {
+    render(<StarredAlbumList downloadedOnly={false} includePartial={false} />);
+    await waitFor(() => expect(albumProps.items.length).toBeGreaterThan(0));
+    expect(albumProps.replacesItems).toBe(true);
   });
 
   it('reloads when the membership version bumps', async () => {

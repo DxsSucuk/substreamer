@@ -310,6 +310,7 @@ function FilteredArtistList({
       showAlphabetScroller
       scrollToTopTrigger={`${favoritesOnly}`}
       contentInsetTop={contentInsetTop}
+      replacesItems
       // Only mounted under the Favourites filter, so an empty result here is always the
       // filter's doing.
       emptyMessage={t('noMatchesForFilters')}

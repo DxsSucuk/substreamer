@@ -84,6 +84,7 @@ export function StarredAlbumList({
       emptyIcon={emptyIcon}
       scrollToTopTrigger={`${downloadedOnly}`}
       contentInsetTop={contentInsetTop}
+      replacesItems
     />
   );
 }

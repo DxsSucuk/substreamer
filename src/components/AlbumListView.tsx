@@ -127,6 +127,9 @@ export interface AlbumListViewProps<T extends { id: string }> {
   /** The full set of active alphabet letters — the loaded window can't reveal them
    *  all, so the screen supplies it. Falls back to computing from `items`. */
   activeLetters?: Set<string>;
+  /** The screen REPLACES `items` rather than appending to them: turns off FlashList's
+   *  scroll anchoring, which can park the list on nothing after a replacement. */
+  replacesItems?: boolean;
 }
 
 export function AlbumListView<T extends { id: string }>({
@@ -149,6 +152,7 @@ export function AlbumListView<T extends { id: string }>({
   onScrollToTop,
   onSeekLetter,
   activeLetters: activeLettersProp,
+  replacesItems = false,
 }: AlbumListViewProps<T>) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -328,6 +332,7 @@ export function AlbumListView<T extends { id: string }>({
         onEndReachedThreshold={0.6}
         onStartReached={onStartReached}
         onStartReachedThreshold={0.6}
+        maintainVisibleContentPosition={replacesItems ? { disabled: true } : undefined}
         ListEmptyComponent={EmptyComponent}
       />
       {scrollerVisible && (
