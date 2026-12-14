@@ -42,6 +42,7 @@ import { Image as ExpoImage } from 'expo-image';
 import WaveformLogo from './WaveformLogo';
 import {
   ensureCached,
+  getCoverGeneration,
   isRemoteFailed,
   reportBadCache,
   reportBadRemote,
@@ -150,7 +151,11 @@ export const CachedImage = memo(function CachedImage({
   // browse service): a `file://` cache hit (`isRemote:false`) or the server URL
   // (`isRemote:true`), or null while resolving / placeholder. NO synchronous
   // FS/SQLite on render.
-  const [resolved, setResolved] = useState<{ uri: string; isRemote: boolean } | null>(null);
+  // `generation` is the cover's content generation when this resolve STARTED, so a key
+  // change (remount) always arrives together with the path that resolve returned.
+  const [resolved, setResolved] = useState<
+    { uri: string; isRemote: boolean; generation: number } | null
+  >(null);
   // A song's cover token is only known once resolved (album mode → its album's). Everything
   // keyed on the token during render reads `token`; an entity's token is its own id.
   const [resolvedToken, setResolvedToken] = useState<string | undefined>(undefined);
@@ -188,13 +193,18 @@ export const CachedImage = memo(function CachedImage({
       return;
     }
     let cancelled = false;
+    const startToken = token;
+    const startGeneration = startToken ? getCoverGeneration(startToken) : 0;
     resolveDisplayImage({ coverArt: coverArtId, albumId }, size, {
       offline,
       skipCache: localErroredRef.current,
     })
       .then((r) => {
         if (cancelled) return;
-        const shown = r.uri ? { uri: r.uri, isRemote: r.isRemote } : null;
+        const generation = r.coverArtId === startToken
+          ? startGeneration
+          : r.coverArtId ? getCoverGeneration(r.coverArtId) : 0;
+        const shown = r.uri ? { uri: r.uri, isRemote: r.isRemote, generation } : null;
         setResolvedToken(r.coverArtId);
         setResolved(shown);
         // Cache miss (no local file) → fetch it; NOT when we deliberately
@@ -209,14 +219,19 @@ export const CachedImage = memo(function CachedImage({
     return () => {
       cancelled = true;
     };
-    // `songCoverArtMode` re-resolves a song's token when the cover mode changes.
+    // `songCoverArtMode` re-resolves a song's token when the cover mode changes. `token` is
+    // read only to stamp the start generation; a token change re-resolves via the subject.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coverArtId, albumId, size, resolveToken, offline, songCoverArtMode]);
 
   // What to render: the shared resolver already picked LOCAL vs REMOTE (gated on
   // offline + the remote-failed set); fall back to the bundled placeholder URI.
   let renderUri: string | undefined = resolved?.uri;
   const isRemote = resolved?.isRemote ?? false;
-  if (!renderUri && fallbackUri) renderUri = fallbackUri;
+  // A fallback that failed to load stays hidden until the subject or the fallback changes.
+  const [failedFallbackKey, setFailedFallbackKey] = useState<string | undefined>(undefined);
+  const fallbackKey = fallbackUri ? `${subjectKey}|${fallbackUri}` : undefined;
+  if (!renderUri && fallbackUri && fallbackKey !== failedFallbackKey) renderUri = fallbackUri;
 
   // Subscribe — fires on file landed OR remote-failed flag flipped.
   useEffect(() => {
@@ -229,6 +244,11 @@ export const CachedImage = memo(function CachedImage({
 
   // Error handler — three branches, no retry tower.
   const onError = useCallback(() => {
+    if (!resolved) {
+      // Only the fallback was showing: retrying it would loop on the same failing URL.
+      setFailedFallbackKey(fallbackKey);
+      return;
+    }
     if (!token) return;
     const hadCached = resolved != null && !resolved.isRemote; // was showing a file:// cache hit
     if (hadCached) {
@@ -238,7 +258,7 @@ export const CachedImage = memo(function CachedImage({
       void reportBadRemote(token);
     }
     bumpResolve();
-  }, [token, size, resolved]);
+  }, [token, size, resolved, fallbackKey]);
 
   // Layout measurement for placeholder logo sizing.
   const [layoutSize, setLayoutSize] = useState<{ w: number; h: number } | null>(null);
@@ -291,6 +311,7 @@ export const CachedImage = memo(function CachedImage({
       </View>
       {renderUri && (
         <ExpoImage
+          key={resolved?.generation ?? 0}
           source={{ uri: renderUri }}
           style={StyleSheet.absoluteFill as ImageStyle}
           contentFit={contentFit}
@@ -299,10 +320,9 @@ export const CachedImage = memo(function CachedImage({
           // PipelineDraweeController recycle/re-attach crashes. Both fetch via
           // our trusted OkHttp / URLSession, so self-signed servers still load.
           transition={0}
-          // id+size for FlashList recycling; resolveToken forces a reload when
-          // reportBadCache re-downloads the same file:// path (expo-image has
-          // no per-key memory eviction).
-          recyclingKey={`${token ?? rawCoverArtId}:${size}:${resolveToken}`}
+          // id+size for FlashList recycling. A file replaced at the same path is
+          // re-read through the `key` above (content generation), not through this.
+          recyclingKey={`${token ?? rawCoverArtId}:${size}`}
           // We own resize (pre-sized variants) + disk cache (imageCacheService),
           // so expo-image retains nothing.
           cachePolicy="none"

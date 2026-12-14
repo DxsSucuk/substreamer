@@ -43,6 +43,12 @@ let cacheUpdateListener: (() => void) | null = null;
 let subscribedId: string | null = null;
 // Album mode: a song subject resolves to its album's token when the album is known.
 const mockAlbumTokens: Record<string, string> = {};
+// Content generation per cover, as imageCacheService reports it.
+const mockGenerations: Record<string, number> = {};
+// When set, every resolve waits on it, so a test can hold a resolve in flight.
+let mockResolveGate: Promise<void> | null = null;
+// Each mount of the expo-image mock gets a new id, so a remount is observable.
+let mockMountSeq = 0;
 
 jest.mock('../../services/imageCacheService', () => ({
   resolveCachedImageUri: (id: string, size: number) =>
@@ -55,6 +61,7 @@ jest.mock('../../services/imageCacheService', () => ({
     size: number,
     opts: { offline: boolean; skipCache?: boolean },
   ) => {
+    if (mockResolveGate) await mockResolveGate;
     const id = (subject.albumId && mockAlbumTokens[subject.albumId]) || subject.coverArt || undefined;
     if (!id) return { coverArtId: undefined, uri: null, isRemote: false };
     if (!opts.skipCache) {
@@ -66,6 +73,7 @@ jest.mock('../../services/imageCacheService', () => ({
     return { coverArtId: id, uri: remote, isRemote: remote != null };
   },
   ensureCached: (id: string) => mockEnsureCached(id),
+  getCoverGeneration: (id: string) => mockGenerations[id] ?? 0,
   reportBadCache: (id: string, size: number) => mockReportBadCache(id, size),
   reportBadRemote: (id: string) => mockReportBadRemote(id),
   isRemoteFailed: (id: string) => mockIsRemoteFailed(id),
@@ -86,12 +94,21 @@ jest.mock('expo-image', () => {
   const RN = require('react-native');
   return {
     __esModule: true,
-    Image: (props: { source?: unknown; onError?: () => void; style?: unknown }) =>
-      ReactMock.createElement(RN.Image, {
+    Image: (props: {
+      source?: unknown;
+      onError?: () => void;
+      style?: unknown;
+      recyclingKey?: string;
+    }) => {
+      const mountId = ReactMock.useRef(++mockMountSeq).current;
+      return ReactMock.createElement(RN.Image, {
         source: props.source,
         onError: props.onError,
         style: props.style,
-      }),
+        recyclingKey: props.recyclingKey,
+        testID: `cover-mount-${mountId}`,
+      });
+    },
   };
 });
 
@@ -169,6 +186,8 @@ function resetMocks(): void {
 beforeEach(() => {
   resetMocks();
   for (const k of Object.keys(mockAlbumTokens)) delete mockAlbumTokens[k];
+  for (const k of Object.keys(mockGenerations)) delete mockGenerations[k];
+  mockResolveGate = null;
   subscribedId = null;
 });
 
@@ -184,6 +203,16 @@ function findImage(tree: ReturnType<typeof render>): { uri: string } | null {
     return { uri: src.uri };
   }
   return null;
+}
+
+/** The image layer's recycling key and mount id (a remount gives a new mount id). */
+function imageIdentity(
+  tree: ReturnType<typeof render>,
+): { recyclingKey?: string; mount?: string } | null {
+  const images = tree.UNSAFE_queryAllByType(RNImage);
+  if (images.length === 0) return null;
+  const last = images[images.length - 1];
+  return { recyclingKey: last.props.recyclingKey, mount: last.props.testID };
 }
 
 /** Flush the async cover-art resolution (promise microtasks + state apply). */
@@ -462,5 +491,137 @@ describe('song subject (coverArtId + albumId)', () => {
     const tree = render(<CachedImage coverArtId="dc-9" albumId="missing" size={150} />);
     await flush();
     expect(findImage(tree)?.uri).toBe('file:///cache/dc-9/150.jpg');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Reloads: recycling key and content generation                      */
+/* ------------------------------------------------------------------ */
+
+describe('reloads', () => {
+  it('keeps the recycling key and the mount when a cache update resolves the same file', async () => {
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    const before = imageIdentity(tree);
+
+    await fireCacheUpdate();
+
+    expect(imageIdentity(tree)).toEqual(before);
+    expect(before?.recyclingKey).toBe('abc:150');
+  });
+
+  it('keeps the mount when a first landing switches REMOTE to LOCAL', async () => {
+    mockGetCachedImageUri.mockReturnValue(null);
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    const before = imageIdentity(tree);
+    expect(findImage(tree)?.uri).toContain('id=abc');
+
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
+    await fireCacheUpdate();
+
+    expect(findImage(tree)?.uri).toBe('file:///cache/abc/150.jpg');
+    expect(imageIdentity(tree)?.mount).toBe(before?.mount);
+  });
+
+  it('remounts on a replaced file only once the new resolve has landed', async () => {
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    const before = imageIdentity(tree);
+
+    let release!: () => void;
+    mockResolveGate = new Promise<void>((r) => { release = r; });
+    mockGenerations.abc = 1;
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150-new.jpg');
+    await fireCacheUpdate();
+
+    // Resolve still pending: neither the mount nor the path may change yet.
+    expect(imageIdentity(tree)?.mount).toBe(before?.mount);
+    expect(findImage(tree)?.uri).toBe('file:///cache/abc/150.jpg');
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(findImage(tree)?.uri).toBe('file:///cache/abc/150-new.jpg');
+    expect(imageIdentity(tree)?.mount).not.toBe(before?.mount);
+  });
+
+  it('does not remount for a resolve that started before the generation changed', async () => {
+    mockGetCachedImageUri.mockReturnValue('file:///cache/abc/150.jpg');
+    const tree = render(<CachedImage coverArtId="abc" size={150} />);
+    await flush();
+    const before = imageIdentity(tree);
+
+    let release!: () => void;
+    mockResolveGate = new Promise<void>((r) => { release = r; });
+    await fireCacheUpdate();
+    mockGenerations.abc = 1;
+    await act(async () => {
+      release();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(imageIdentity(tree)?.mount).toBe(before?.mount);
+  });
+});
+
+describe('failed fallback', () => {
+  it('hides a fallback that failed to load instead of retrying it', async () => {
+    const tree = render(
+      <CachedImage coverArtId={undefined} size={150} fallbackUri="https://ext.example/img.jpg" />,
+    );
+    await flush();
+    const image = tree.UNSAFE_queryAllByType(RNImage)[0];
+    await act(async () => {
+      image.props.onError();
+    });
+
+    expect(findImage(tree)).toBeNull();
+    tree.rerender(
+      <CachedImage coverArtId={undefined} size={150} fallbackUri="https://ext.example/img.jpg" />,
+    );
+    await flush();
+    expect(findImage(tree)).toBeNull();
+    expect(mockReportBadCache).not.toHaveBeenCalled();
+    expect(mockReportBadRemote).not.toHaveBeenCalled();
+  });
+
+  it('renders a different fallback after the previous one failed', async () => {
+    const tree = render(
+      <CachedImage coverArtId={undefined} size={150} fallbackUri="https://ext.example/a.jpg" />,
+    );
+    await flush();
+    await act(async () => {
+      tree.UNSAFE_queryAllByType(RNImage)[0].props.onError();
+    });
+    tree.rerender(
+      <CachedImage coverArtId={undefined} size={150} fallbackUri="https://ext.example/b.jpg" />,
+    );
+    await flush();
+
+    expect(findImage(tree)?.uri).toBe('https://ext.example/b.jpg');
+  });
+
+  it('stops retrying the fallback when the remote cover has failed', async () => {
+    mockIsRemoteFailed.mockReturnValue(true);
+    const tree = render(
+      <CachedImage coverArtId="abc" size={150} fallbackUri="https://ext.example/img.jpg" />,
+    );
+    await flush();
+    expect(findImage(tree)?.uri).toBe('https://ext.example/img.jpg');
+
+    await act(async () => {
+      tree.UNSAFE_queryAllByType(RNImage)[0].props.onError();
+    });
+    await flush();
+
+    expect(findImage(tree)).toBeNull();
+    expect(mockReportBadRemote).not.toHaveBeenCalled();
   });
 });
