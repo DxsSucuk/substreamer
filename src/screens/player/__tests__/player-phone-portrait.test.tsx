@@ -251,6 +251,7 @@ import { render, fireEvent, act } from '@testing-library/react-native';
 
 import { appStateStore } from '@/store/appStateStore';
 import { lyricsStore } from '@/store/lyricsStore';
+import { offlineModeStore } from '@/store/offlineModeStore';
 import { playerStore } from '@/store/playerStore';
 import { type Child } from '@/services/subsonicService';
 
@@ -576,5 +577,58 @@ describe('PlayerPhonePortrait', () => {
 
     // Queue items should still be rendered (mounted)
     expect(getByText('Second Song')).toBeTruthy();
+  });
+
+  describe('offline', () => {
+    const lyricsState = lyricsStore.getState() as unknown as { entries: Record<string, unknown> };
+
+    beforeEach(() => {
+      lyricsState.entries = {};
+      offlineModeStore.setState({ offlineMode: false });
+    });
+
+    it('shows Info and hides Lyrics when none are stored', () => {
+      offlineModeStore.setState({ offlineMode: true });
+      const { getByLabelText, queryByLabelText } = render(<PlayerPhonePortrait />);
+
+      expect(getByLabelText('Album Info')).toBeTruthy();
+      expect(queryByLabelText('Lyrics')).toBeNull();
+    });
+
+    it('shows Lyrics when they are stored', () => {
+      lyricsState.entries = { 'track-1': { synced: false, lines: [], offsetMs: 0, source: 'classic' } };
+      offlineModeStore.setState({ offlineMode: true });
+      const { getByLabelText } = render(<PlayerPhonePortrait />);
+
+      expect(getByLabelText('Lyrics')).toBeTruthy();
+    });
+
+    it('falls back to the player tab when going offline on Lyrics with none stored', () => {
+      const { getByLabelText, queryByLabelText } = render(<PlayerPhonePortrait />);
+      act(() => {
+        fireEvent.press(getByLabelText('Lyrics'));
+      });
+      expect(getByLabelText('Lyrics').props.accessibilityState).toEqual({ selected: true });
+
+      act(() => {
+        offlineModeStore.setState({ offlineMode: true });
+      });
+
+      expect(queryByLabelText('Lyrics')).toBeNull();
+      expect(getByLabelText('Now Playing').props.accessibilityState).toEqual({ selected: true });
+    });
+
+    it('keeps the Info tab selected when going offline', () => {
+      const { getByLabelText } = render(<PlayerPhonePortrait />);
+      act(() => {
+        fireEvent.press(getByLabelText('Album Info'));
+      });
+
+      act(() => {
+        offlineModeStore.setState({ offlineMode: true });
+      });
+
+      expect(getByLabelText('Album Info').props.accessibilityState).toEqual({ selected: true });
+    });
   });
 });

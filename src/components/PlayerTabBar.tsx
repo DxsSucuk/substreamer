@@ -15,6 +15,8 @@ interface PlayerTabBarProps {
   onSelect: (tab: PlayerTab) => void;
   colors: ThemeColors;
   offlineMode?: boolean;
+  /** Lyrics for the current track are stored. Offline, the Lyrics tab shows only then. */
+  hasLyrics?: boolean;
 }
 
 export const PlayerTabBar = memo(function PlayerTabBar({
@@ -22,6 +24,7 @@ export const PlayerTabBar = memo(function PlayerTabBar({
   onSelect,
   colors,
   offlineMode,
+  hasLyrics,
 }: PlayerTabBarProps) {
   const { t } = useTranslation();
   const handlePlayer = useCallback(() => onSelect('player'), [onSelect]);
@@ -62,23 +65,21 @@ export const PlayerTabBar = memo(function PlayerTabBar({
         />
       </Pressable>
 
-      {!offlineMode && (
-        <Pressable
-          onPress={handleInfo}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: activeTab === 'info' }}
-          accessibilityLabel={t('albumInfo')}
-          style={({ pressed }) => [styles.tab, pressed && styles.pressed]}
-        >
-          <MaterialCommunityIcons
-            name="information-outline"
-            size={ICON_SIZE}
-            color={activeTab === 'info' ? colors.primary : colors.textSecondary}
-          />
-        </Pressable>
-      )}
+      <Pressable
+        onPress={handleInfo}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: activeTab === 'info' }}
+        accessibilityLabel={t('albumInfo')}
+        style={({ pressed }) => [styles.tab, pressed && styles.pressed]}
+      >
+        <MaterialCommunityIcons
+          name="information-outline"
+          size={ICON_SIZE}
+          color={activeTab === 'info' ? colors.primary : colors.textSecondary}
+        />
+      </Pressable>
 
-      {!offlineMode && (
+      {(!offlineMode || hasLyrics) && (
         <Pressable
           onPress={handleLyrics}
           accessibilityRole="tab"

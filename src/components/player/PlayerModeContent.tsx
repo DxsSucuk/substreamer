@@ -11,7 +11,7 @@ import { QueueItemRow } from '@/components/QueueItemRow';
 import { closeOpenRow } from '@/components/SwipeableRow';
 import { type ThemeColors } from '@/constants/theme';
 import { usePlayerAlbumInfo } from '@/hooks/usePlayerAlbumInfo';
-import { usePlayerLyrics } from '@/hooks/usePlayerLyrics';
+import { type PlayerLyricsResult } from '@/hooks/usePlayerLyrics';
 import { type Child } from '@/services/subsonicService';
 import { sanitizeBiographyText } from '@/utils/formatters';
 
@@ -26,6 +26,8 @@ export interface PlayerModeContentProps {
   colors: ThemeColors;
   /** Muted-primary variant for the active queue row highlight. */
   queueColors: ThemeColors;
+  /** Lyrics state, owned by the parent screen so its toggle knows whether lyrics exist. */
+  lyrics: PlayerLyricsResult;
   onQueueItemPress: (index: number) => void;
   onQueueItemLongPress: (track: Child) => void;
   onShareQueue: () => void;
@@ -46,6 +48,7 @@ export const PlayerModeContent = memo(function PlayerModeContent({
   currentTrackIndex,
   colors,
   queueColors,
+  lyrics,
   onQueueItemPress,
   onQueueItemLongPress,
   onShareQueue,
@@ -79,13 +82,12 @@ export const PlayerModeContent = memo(function PlayerModeContent({
   const notesAttributionUrl = albumInfoEntry?.enrichedNotesUrl ?? null;
 
   const trackId = currentTrack.id;
-  // Always enabled: this host is mounted only by the tablet-portrait player route.
   const {
     entry: lyricsEntry,
     loading: lyricsLoading,
     error: lyricsError,
     handleRetry: handleRetryLyrics,
-  } = usePlayerLyrics(trackId, currentTrack.artist, currentTrack.title, true);
+  } = lyrics;
 
   const renderQueueItem = useCallback(
     ({ item, index }: { item: Child; index: number }) => (

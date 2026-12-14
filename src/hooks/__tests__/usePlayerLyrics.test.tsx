@@ -18,6 +18,7 @@ import { act, renderHook } from '@testing-library/react-native';
 
 import { appStateStore } from '../../store/appStateStore';
 import { lyricsStore } from '../../store/lyricsStore';
+import { offlineModeStore } from '../../store/offlineModeStore';
 import { usePlayerLyrics } from '../usePlayerLyrics';
 
 import { type LyricsData } from '../../services/subsonicService';
@@ -226,5 +227,95 @@ describe('usePlayerLyrics — retry', () => {
     });
 
     expect(fetchLyrics).not.toHaveBeenCalled();
+  });
+});
+
+describe('usePlayerLyrics — offline', () => {
+  afterEach(() => {
+    offlineModeStore.setState({ offlineMode: false });
+  });
+
+  it('looks up once offline, then gets one more attempt after reconnecting', () => {
+    offlineModeStore.setState({ offlineMode: true });
+    setUp({ trackId: 't1', enabled: true });
+    expect(fetchLyrics).toHaveBeenCalledTimes(1);
+
+    // Offline the store answers from memory and the table only; nothing stored.
+    settleFetch('t1');
+    expect(fetchLyrics).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      offlineModeStore.setState({ offlineMode: false });
+    });
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+
+    settleFetch('t1');
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not double-fetch when an offline retry settles', () => {
+    offlineModeStore.setState({ offlineMode: true });
+    const { result } = setUp({ trackId: 't1', enabled: true });
+
+    act(() => {
+      result.current.handleRetry();
+    });
+    settleFetch('t1');
+
+    expect(fetchLyrics).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('usePlayerLyrics — hasLyrics', () => {
+  it('is true once the track has lyrics in memory', () => {
+    const { result } = setUp({ trackId: 't1', enabled: true });
+    expect(result.current.hasLyrics).toBe(false);
+
+    settleFetch('t1', { entry: LYRICS });
+
+    expect(result.current.hasLyrics).toBe(true);
+  });
+
+  it('is false once the lookup settles without lyrics', () => {
+    lyricsStore.setState({ entries: { t0: LYRICS } });
+    const { result, rerender } = setUp({ trackId: 't0', enabled: true });
+    expect(result.current.hasLyrics).toBe(true);
+
+    rerender({ trackId: 't1', enabled: true });
+    settleFetch('t1');
+
+    expect(result.current.hasLyrics).toBe(false);
+  });
+
+  it('keeps the previous value across a track change until the new lookup settles', () => {
+    const { result, rerender } = setUp({ trackId: 't1', enabled: true });
+    settleFetch('t1', { entry: LYRICS });
+    expect(result.current.hasLyrics).toBe(true);
+
+    rerender({ trackId: 't2', enabled: true });
+    expect(result.current.entry).toBeUndefined();
+    expect(result.current.hasLyrics).toBe(true);
+
+    act(() => {
+      lyricsStore.setState({ loading: { t2: true } });
+    });
+    expect(result.current.hasLyrics).toBe(true);
+
+    act(() => {
+      lyricsStore.setState({ loading: {} });
+    });
+    expect(result.current.hasLyrics).toBe(false);
+  });
+
+  it('keeps the previous value while gated off, since no lookup runs', () => {
+    const { result, rerender } = setUp({ trackId: 't1', enabled: true });
+    settleFetch('t1', { entry: LYRICS });
+
+    act(() => {
+      appStateStore.setState({ isActive: false });
+    });
+    rerender({ trackId: 't2', enabled: true });
+
+    expect(result.current.hasLyrics).toBe(true);
   });
 });

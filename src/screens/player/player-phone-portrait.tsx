@@ -123,6 +123,7 @@ export function PlayerPhonePortrait() {
     entry: lyricsEntry,
     loading: lyricsLoading,
     error: lyricsError,
+    hasLyrics,
     handleRetry: handleRetryLyrics,
   } = usePlayerLyrics(
     currentTrack?.id ?? null,
@@ -134,6 +135,12 @@ export function PlayerPhonePortrait() {
   /* ---- Tab state ---- */
   const [activeTab, setActiveTab] = useState<PlayerTab>('player');
   const [mountedTabs, setMountedTabs] = useState<Set<PlayerTab>>(() => new Set(['player']));
+
+  // Offline the Lyrics tab exists only while lyrics are stored; leave it if it vanishes.
+  const lyricsTabShown = !offlineMode || hasLyrics;
+  useEffect(() => {
+    if (activeTab === 'lyrics' && !lyricsTabShown) setActiveTab('player');
+  }, [activeTab, lyricsTabShown]);
 
 
 
@@ -422,7 +429,13 @@ export function PlayerPhonePortrait() {
 
         {/* Tab bar */}
         <View style={{ paddingBottom: insets.bottom }}>
-          <PlayerTabBar activeTab={activeTab} onSelect={setActiveTab} colors={colors} offlineMode={offlineMode} />
+          <PlayerTabBar
+            activeTab={activeTab}
+            onSelect={setActiveTab}
+            colors={colors}
+            offlineMode={offlineMode}
+            hasLyrics={hasLyrics}
+          />
         </View>
 
         {/* Shuffle overlay */}
@@ -825,7 +838,7 @@ const LyricsTab = memo(function LyricsTab({
   loading,
   error,
   handleRetry,
-}: PlayerLyricsResult & {
+}: Omit<PlayerLyricsResult, 'hasLyrics'> & {
   currentTrack: Child;
   colors: ThemeColors;
 }) {

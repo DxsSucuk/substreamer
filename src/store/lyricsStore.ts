@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { offlineModeStore } from './offlineModeStore';
 import { clearAllLyrics, deleteLyrics, loadLyrics, saveLyrics } from './persistence/lyricsTable';
 
 import { getLyricsForTrack, type LyricsData } from '../services/subsonicService';
@@ -64,12 +65,15 @@ export const lyricsStore = create<LyricsState>()((set, get) => {
   /**
    * Network → row → memory. Shared by the cache-miss path and the browser's explicit
    * refresh, which differ only in whether the caches are consulted first.
+   * Offline it returns null without a request, so offline lookups read stored lyrics only.
    */
   const fetchFromServer = async (
     trackId: string,
     artist?: string,
     title?: string,
   ): Promise<LyricsData | null> => {
+    if (offlineModeStore.getState().offlineMode) return null;
+
     const result = await withTimeout(
       async () => getLyricsForTrack(trackId, artist, title),
       FETCH_TIMEOUT_MS,

@@ -18,6 +18,7 @@ jest.mock('../../services/subsonicService', () => ({
 import { getLyricsForTrack, type LyricsData } from '../../services/subsonicService';
 import { clearAllLyrics, deleteLyrics, loadLyrics, saveLyrics } from '../persistence/lyricsTable';
 import { lyricsStore } from '../lyricsStore';
+import { offlineModeStore } from '../offlineModeStore';
 
 const mockGetLyrics = getLyricsForTrack as jest.MockedFunction<typeof getLyricsForTrack>;
 const mockLoad = loadLyrics as jest.MockedFunction<typeof loadLyrics>;
@@ -234,6 +235,44 @@ describe('lyricsStore.refreshLyrics', () => {
     expect(await pending).toBeNull();
     expect(lyricsStore.getState().errors['t1']).toBe('timeout');
     jest.useRealTimers();
+  });
+});
+
+describe('lyricsStore offline', () => {
+  beforeEach(() => {
+    offlineModeStore.setState({ offlineMode: true });
+  });
+  afterEach(() => {
+    offlineModeStore.setState({ offlineMode: false });
+  });
+
+  it('fetchLyrics returns the stored row and never calls the server', async () => {
+    mockLoad.mockResolvedValue(sample);
+
+    const result = await lyricsStore.getState().fetchLyrics('t1', 'A', 'B');
+
+    expect(result).toBe(sample);
+    expect(lyricsStore.getState().entries['t1']).toBe(sample);
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+  });
+
+  it('fetchLyrics on a table miss returns null with no request, no error and no row', async () => {
+    const result = await lyricsStore.getState().fetchLyrics('t1', 'A', 'B');
+
+    expect(result).toBeNull();
+    expect(mockLoad).toHaveBeenCalledWith('t1');
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(lyricsStore.getState().errors['t1']).toBeUndefined();
+    expect(lyricsStore.getState().loading['t1']).toBeUndefined();
+  });
+
+  it('refreshLyrics returns null with no request', async () => {
+    mockGetLyrics.mockResolvedValue(sample);
+
+    expect(await lyricsStore.getState().refreshLyrics('t1', 'A', 'B')).toBeNull();
+    expect(mockGetLyrics).not.toHaveBeenCalled();
+    expect(mockSave).not.toHaveBeenCalled();
   });
 });
 

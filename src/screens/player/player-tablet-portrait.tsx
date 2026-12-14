@@ -38,6 +38,7 @@ import { type ThemeColors } from '@/constants/theme';
 import { useCanSkip } from '@/hooks/useCanSkip';
 import { useCoverGradient } from '@/hooks/useCoverGradient';
 import { usePlayerActions } from '@/hooks/usePlayerActions';
+import { usePlayerLyrics } from '@/hooks/usePlayerLyrics';
 import { usePlaybackState } from '@/hooks/usePlaybackState';
 import { useShuffleOverlay } from '@/hooks/useShuffleOverlay';
 import { useTheme } from '@/hooks/useTheme';
@@ -83,12 +84,21 @@ export function PlayerTabletPortrait() {
   const queue = playerStore((s) => s.queue);
   const offlineMode = offlineModeStore((s) => s.offlineMode);
 
+  // Always enabled: this screen is the open tablet-portrait player.
+  const lyrics = usePlayerLyrics(
+    currentTrack?.id ?? null,
+    currentTrack?.artist,
+    currentTrack?.title,
+    true,
+  );
+
   const [mode, setMode] = useState<PlayerMode>('queue');
 
-  // Info/Lyrics are hidden offline — fall back to the queue if they vanish.
+  // Offline the Lyrics toggle exists only while lyrics are stored; leave it if it vanishes.
+  const lyricsToggleShown = !offlineMode || lyrics.hasLyrics;
   useEffect(() => {
-    if (offlineMode && mode !== 'queue') setMode('queue');
-  }, [offlineMode, mode]);
+    if (mode === 'lyrics' && !lyricsToggleShown) setMode('queue');
+  }, [mode, lyricsToggleShown]);
 
   const onClose = useCallback(() => router.back(), [router]);
 
@@ -258,7 +268,7 @@ export function PlayerTabletPortrait() {
           </View>
 
           {/* Centered Queue / Info / Lyrics toggle, between the two sections */}
-          <ModeToggle mode={mode} onSelect={setMode} colors={colors} offlineMode={offlineMode} />
+          <ModeToggle mode={mode} onSelect={setMode} colors={colors} showLyrics={lyricsToggleShown} />
 
           {/* Bottom content: queue / info / lyrics on the page gradient */}
           <View style={[styles.bottomSection, { height: bottomSectionHeight }]}>
@@ -269,6 +279,7 @@ export function PlayerTabletPortrait() {
               currentTrackIndex={currentTrackIndex}
               colors={colors}
               queueColors={queueColors}
+              lyrics={lyrics}
               onQueueItemPress={handleQueueItemPress}
               onQueueItemLongPress={handleQueueItemLongPress}
               onShareQueue={handleShareQueue}
@@ -297,12 +308,12 @@ const ModeToggle = memo(function ModeToggle({
   mode,
   onSelect,
   colors,
-  offlineMode,
+  showLyrics,
 }: {
   mode: PlayerMode;
   onSelect: (mode: PlayerMode) => void;
   colors: ThemeColors;
-  offlineMode: boolean;
+  showLyrics: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -321,23 +332,21 @@ const ModeToggle = memo(function ModeToggle({
           color={mode === 'queue' ? colors.primary : colors.textSecondary}
         />
       </Pressable>
-      {!offlineMode && (
-        <Pressable
-          onPress={() => onSelect('info')}
-          hitSlop={8}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: mode === 'info' }}
-          accessibilityLabel={t('showAlbumInfo')}
-          style={({ pressed }) => [styles.toggleButton, pressed && styles.pressed]}
-        >
-          <MaterialCommunityIcons
-            name="information-outline"
-            size={22}
-            color={mode === 'info' ? colors.primary : colors.textSecondary}
-          />
-        </Pressable>
-      )}
-      {!offlineMode && (
+      <Pressable
+        onPress={() => onSelect('info')}
+        hitSlop={8}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: mode === 'info' }}
+        accessibilityLabel={t('showAlbumInfo')}
+        style={({ pressed }) => [styles.toggleButton, pressed && styles.pressed]}
+      >
+        <MaterialCommunityIcons
+          name="information-outline"
+          size={22}
+          color={mode === 'info' ? colors.primary : colors.textSecondary}
+        />
+      </Pressable>
+      {showLyrics && (
         <Pressable
           onPress={() => onSelect('lyrics')}
           hitSlop={8}
