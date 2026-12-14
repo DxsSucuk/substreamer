@@ -146,6 +146,7 @@ import {
   saveArtistTopSongsPlaylist,
   playMoreByArtist,
   playAllByArtist,
+  sortArtistSongs,
   handleDownloadSong,
   handleRemoveSongDownload,
   songItemId,
@@ -909,6 +910,25 @@ describe('playAllByArtist', () => {
       expect(mockOverlayShowSuccess).toHaveBeenCalledWith('Playing all songs by A');
     });
 
+    it('keeps two same-year albums together', async () => {
+      mockArtistParts = { albums: [{ id: 'alb1' }, { id: 'alb2' }] };
+      mockAlbumDetails = {
+        alb1: { album: { song: [
+          { id: 'a1', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+          { id: 'a2', albumId: 'alb1', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        ] } },
+        alb2: { album: { song: [
+          { id: 'b1', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2020, track: 1 },
+          { id: 'b2', albumId: 'alb2', artist: 'A', artistId: 'ar1', year: 2020, track: 2 },
+        ] } },
+      };
+
+      await playAllByArtist('ar1', 'A', false);
+
+      const [, queue] = mockPlayTrack.mock.calls[0];
+      expect(queue.map((s: any) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
+    });
+
     it('does not cap queue length', async () => {
       const songs = Array.from({ length: 50 }, (_, i) => ({
         id: `s${i}`, artist: 'A', artistId: 'ar1', year: 2020, discNumber: 1, track: i + 1,
@@ -1113,5 +1133,39 @@ describe('handleRemoveSongDownload', () => {
     const song = { id: 's1', title: 'Cool Song' } as any;
     await handleRemoveSongDownload(song);
     expect(mockOverlayShowError).toHaveBeenCalledWith('Failed to load');
+  });
+});
+
+describe('sortArtistSongs', () => {
+  it('keeps two albums of the same year together instead of interleaving their tracks', () => {
+    const songs = [
+      { id: 'a1', albumId: 'A', year: 2020, discNumber: 1, track: 1 },
+      { id: 'a2', albumId: 'A', year: 2020, discNumber: 1, track: 2 },
+      { id: 'b1', albumId: 'B', year: 2020, discNumber: 1, track: 1 },
+      { id: 'b2', albumId: 'B', year: 2020, discNumber: 1, track: 2 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['a1', 'a2', 'b1', 'b2']);
+  });
+
+  it('keeps albums without a year together too', () => {
+    const songs = [
+      { id: 'b2', albumId: 'B', track: 2 },
+      { id: 'a1', albumId: 'A', track: 1 },
+      { id: 'b1', albumId: 'B', track: 1 },
+      { id: 'a2', albumId: 'A', track: 2 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['b1', 'b2', 'a1', 'a2']);
+  });
+
+  it('orders by year first, then disc and track within an album', () => {
+    const songs = [
+      { id: 'new-d2', albumId: 'N', year: 2021, discNumber: 2, track: 1 },
+      { id: 'old', albumId: 'O', year: 2019, discNumber: 1, track: 5 },
+      { id: 'new-d1', albumId: 'N', year: 2021, discNumber: 1, track: 9 },
+    ] as never[];
+
+    expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['old', 'new-d1', 'new-d2']);
   });
 });

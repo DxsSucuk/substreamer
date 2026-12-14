@@ -410,8 +410,29 @@ export async function playMoreByArtist(artistId: string, artistName: string): Pr
 }
 
 /**
- * Play all songs by an artist. When shuffle is false, songs are ordered
- * chronologically by album (year → disc → track). No song count cap.
+ * An artist's songs in listening order: by year, each album kept together (albums of
+ * the same year in the order they first appear), then disc and track.
+ */
+export function sortArtistSongs(songs: readonly Child[]): Child[] {
+  const albumOrder = new Map<string, number>();
+  for (const song of songs) {
+    const key = song.albumId ?? '';
+    if (!albumOrder.has(key)) albumOrder.set(key, albumOrder.size);
+  }
+  return [...songs].sort((a, b) => {
+    const yearDiff = (a.year ?? 0) - (b.year ?? 0);
+    if (yearDiff !== 0) return yearDiff;
+    const albumDiff = albumOrder.get(a.albumId ?? '')! - albumOrder.get(b.albumId ?? '')!;
+    if (albumDiff !== 0) return albumDiff;
+    const discDiff = (a.discNumber ?? 1) - (b.discNumber ?? 1);
+    if (discDiff !== 0) return discDiff;
+    return (a.track ?? 0) - (b.track ?? 0);
+  });
+}
+
+/**
+ * Play all songs by an artist. When shuffle is false, songs are in sortArtistSongs
+ * order. No song count cap.
  */
 export async function playAllByArtist(
   artistId: string,
@@ -428,14 +449,7 @@ export async function playAllByArtist(
     if (shuffle) {
       queue = shuffleArray(songs);
     } else {
-      // Sort by album year → disc → track for a natural listening order
-      queue = [...songs].sort((a, b) => {
-        const yearDiff = (a.year ?? 0) - (b.year ?? 0);
-        if (yearDiff !== 0) return yearDiff;
-        const discDiff = (a.discNumber ?? 1) - (b.discNumber ?? 1);
-        if (discDiff !== 0) return discDiff;
-        return (a.track ?? 0) - (b.track ?? 0);
-      });
+      queue = sortArtistSongs(songs);
     }
 
     await playTrack(queue[0], queue);
