@@ -489,9 +489,20 @@ function downloadedCoverArtIds(): Set<string> {
   return _dlCoverIds;
 }
 
-/** True when a coverArtId belongs to a downloaded item (never auto-purge it). */
+/** True when a coverArtId belongs to a downloaded item or a downloaded artist (never
+ *  auto-purge it). */
 function isDownloadedCover(coverArtId: string): boolean {
-  return downloadedCoverArtIds().has(coverArtId);
+  if (downloadedCoverArtIds().has(coverArtId)) return true;
+  const db = getDb();
+  if (db === null) return false;
+  try {
+    return (
+      db.getFirstSync('SELECT 1 AS one FROM cached_artists WHERE cover_art = ? LIMIT 1', [coverArtId])
+      !== undefined
+    );
+  } catch {
+    return false; // the item and song covers above are still protected
+  }
 }
 
 /**
@@ -2665,6 +2676,7 @@ function snapshotDownloadedCoverArtIds(): string[] {
   const SOURCES: ReadonlyArray<readonly [string, string]> = [
     ['cached_albums', 'cover_art'],      // album mode, and the album tile itself
     ['cached_playlists', 'cover_art'],   // the playlist tile
+    ['cached_artists', 'cover_art'],     // the downloaded artist tile
     ['cached_songs', 'cover_art'],       // per-track mode
     ['cached_songs', 'cover_art_id'],    // older rows kept the token here instead
   ];

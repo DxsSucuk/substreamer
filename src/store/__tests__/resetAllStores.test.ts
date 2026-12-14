@@ -346,6 +346,20 @@ describe('the KEPT-table sweep', () => {
     expect(after?.n).toBe(0);
   });
 
+  it('empties cached_artists, so the next account sees no offline artists', async () => {
+    const handle = getDb()!;
+    await handle.runAsync(
+      "INSERT INTO cached_artists (artist_id, name) VALUES ('ar-old', 'Old Server Artist');",
+    );
+
+    await resetAllStores();
+
+    const after = await handle.getFirstAsync<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM cached_artists',
+    );
+    expect(after?.n).toBe(0);
+  });
+
   it('leaves no rows in ANY kept table (storage is the KV store, cleared by clearKvStorage)', async () => {
     const handle = getDb()!;
     await handle.runAsync(

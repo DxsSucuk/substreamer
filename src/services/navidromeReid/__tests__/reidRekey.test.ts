@@ -26,7 +26,10 @@ let db: InternalDb;
 beforeEach(async () => {
   db = getDb() as InternalDb;
   ensureNormalizedSchema(db);
-  for (const t of ['cached_item_songs', 'cached_songs', 'cached_albums', 'cached_playlists', 'cached_items']) {
+  for (const t of [
+    'cached_item_songs', 'cached_songs', 'cached_albums', 'cached_playlists', 'cached_items',
+    'cached_artists',
+  ]) {
     await db.runAsync(`DELETE FROM ${t};`);
   }
   await dropIdMap(db);
@@ -249,6 +252,41 @@ describe('duplicate policy — existing row wins', () => {
 
     const items = await db.getAllAsync<{ item_id: string }>('SELECT item_id FROM cached_items');
     expect(items.map((i) => i.item_id)).toEqual([canonicalItem]);
+  });
+});
+
+describe('cached_artists', () => {
+  it('re-keys the artist id and the id inside its cover token', async () => {
+    const artist = hex('a7a7');
+    await db.runAsync(
+      "INSERT INTO cached_artists (artist_id, name, cover_art) VALUES (?, 'One', ?)",
+      [artist, `ar-${artist}_hash`],
+    );
+
+    await buildIdMap(db);
+    const canonical = (await loadIdMap(db)).get(artist) as string;
+    await rekeyPlainColumns(db);
+    await rekeyEmbeddedIds(db);
+
+    expect(canonical).toBeDefined();
+    expect(
+      await db.getAllAsync('SELECT artist_id, name, cover_art FROM cached_artists'),
+    ).toEqual([{ artist_id: canonical, name: 'One', cover_art: `ar-${canonical}_hash` }]);
+  });
+
+  it('removes the superseded row when the canonical id already has one', async () => {
+    const legacy = hex('b8b8');
+    await db.runAsync("INSERT INTO cached_artists (artist_id, name) VALUES (?, 'Old')", [legacy]);
+    await buildIdMap(db);
+    const canonical = (await loadIdMap(db)).get(legacy) as string;
+    await db.runAsync("INSERT INTO cached_artists (artist_id, name) VALUES (?, 'New')", [canonical]);
+
+    await rekeyPlainColumns(db);
+    expect(await deleteSupersededRows(db)).toBe(1);
+
+    expect(await db.getAllAsync('SELECT artist_id, name FROM cached_artists')).toEqual([
+      { artist_id: canonical, name: 'New' },
+    ]);
   });
 });
 

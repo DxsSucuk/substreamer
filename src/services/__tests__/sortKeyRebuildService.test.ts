@@ -41,6 +41,7 @@ const TABLES = [
   'favorite_albums',
   'favorite_artists',
   'favorite_songs',
+  'cached_artists',
 ];
 
 const album = (id: string, name: string, artist?: string): AlbumID3 =>
@@ -240,6 +241,39 @@ describe('runSortKeyRebuildIfNeeded', () => {
     expect(await readKey('SELECT sort_title FROM albums WHERE id = ?', ['a3'])).toEqual({
       sort_title: 'three"',
     });
+  });
+
+  it('rebuilds cached_artists, the LAST table, so a persisted cursor still indexes the same tables', async () => {
+    await upsertSongs(db(), [song('s1', '"Song"', '"Artist"')]);
+    setKey('songs', 'id', 's1', { sort_title: 'STALE' });
+    db().runSync(
+      "INSERT INTO cached_artists (artist_id, name, sort_name, sort_title) VALUES ('ca1', '\"Band\"', NULL, 'STALE')",
+    );
+
+    // A cursor at index 10 — one past `songs`, the last table before this one was added.
+    await kvStorage.setItem(STATE_KEY, JSON.stringify({ version: VERSION, tableIndex: 10, lastId: '' }));
+    await runSortKeyRebuildIfNeeded();
+
+    expect(
+      await readKey('SELECT sort_title FROM cached_artists WHERE artist_id = ?', ['ca1']),
+    ).toEqual({ sort_title: 'band"' });
+    // Index 9 (`songs`) was not revisited.
+    expect(await readKey('SELECT sort_title FROM songs WHERE id = ?', ['s1'])).toEqual({
+      sort_title: 'STALE',
+    });
+  });
+
+  it('keeps REBUILD_VERSION at 3: an install complete at 3 does not rebuild again', async () => {
+    db().runSync(
+      "INSERT INTO cached_artists (artist_id, name, sort_title) VALUES ('ca1', 'Band', 'STALE')",
+    );
+    await kvStorage.setItem(STATE_KEY, JSON.stringify({ version: 3, complete: true }));
+
+    await runSortKeyRebuildIfNeeded();
+
+    expect(
+      await readKey('SELECT sort_title FROM cached_artists WHERE artist_id = ?', ['ca1']),
+    ).toEqual({ sort_title: 'STALE' });
   });
 
   it('ignores a cursor left by an older key format and starts over', async () => {

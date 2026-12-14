@@ -28,7 +28,7 @@ let warn: jest.SpyInstance;
 
 beforeAll(() => ensureNormalizedSchema(db()));
 beforeEach(() => {
-  for (const t of ['cached_albums', 'cached_items', 'albums', 'cached_images']) {
+  for (const t of ['cached_albums', 'cached_items', 'cached_artists', 'albums', 'cached_images']) {
     db().runSync(`DELETE FROM ${t}`);
   }
   // Online and reachable: a failed source download purges the cover unless it is protected.
@@ -78,3 +78,17 @@ it.each(['album', 'perTrack'] as const)(
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 503 for coverArt=mf-unrelated'));
   },
 );
+
+it("keeps a downloaded artist's cover, and purges an unrelated cover", async () => {
+  musicCacheStore.setState({ cachedSongs: {}, cachedItems: {} });
+  db().runSync("INSERT INTO cached_artists (artist_id, name, cover_art) VALUES ('ar1', 'One', 'ar-ar1_h')");
+  for (const t of ['ar-ar1_h', 'mf-unrelated']) seedPartial(t);
+
+  await cacheSongCovers([
+    { coverArt: 'ar-ar1_h', albumId: null },
+    { coverArt: 'mf-unrelated', albumId: null },
+  ]);
+
+  expect(rowsFor('ar-ar1_h')).toBe(1);
+  expect(rowsFor('mf-unrelated')).toBe(0);
+});

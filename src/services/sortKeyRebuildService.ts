@@ -160,6 +160,13 @@ const SPECS: readonly RebuildSpec[] = [
     columns: SONG_COLUMNS,
     keysOf: songKeys,
   },
+  // Appended, never inserted: a persisted cursor indexes into this list.
+  {
+    table: 'cached_artists',
+    idCol: 'artist_id',
+    columns: ARTIST_COLUMNS,
+    keysOf: artistKey,
+  },
 ];
 
 async function readState(): Promise<RebuildState | null> {

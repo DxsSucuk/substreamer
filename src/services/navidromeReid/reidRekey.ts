@@ -169,9 +169,9 @@ export async function rekeyPlainColumns(db: InternalDb): Promise<void> {
 /**
  * Remove rows the re-key could not move because the canonical id was already taken.
  *
- * Only the two tables with a re-keyed single-column primary key can strand a row this
- * way. A row still holding a mapped old id after the update is one `UPDATE OR IGNORE`
- * skipped, and its content is a duplicate of the row that won.
+ * Only the tables with a re-keyed single-column primary key can strand a row this way. A row
+ * still holding a mapped old id after the update is one `UPDATE OR IGNORE` skipped, and its
+ * content is a duplicate of the row that won.
  */
 export async function deleteSupersededRows(db: InternalDb): Promise<number> {
   let removed = 0;
@@ -216,6 +216,7 @@ export async function deleteSupersededRows(db: InternalDb): Promise<number> {
   for (const [table, key] of [
     ['cached_songs', 'song_id'],
     ['cached_items', 'item_id'],
+    ['cached_artists', 'artist_id'],
     ['mbid_overrides', 'entity_id'],
     ['scrobble_exclusions', 'entity_id'],
   ] as const) {

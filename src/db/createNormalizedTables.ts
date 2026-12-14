@@ -218,6 +218,7 @@ export const KEPT_TABLES: readonly string[] = [
   'cached_albums',
   'cached_playlists',
   'cached_item_songs',
+  'cached_artists',
   'download_queue',
   'download_queue_songs',
   'download_queue_song_genres',

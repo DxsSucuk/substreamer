@@ -68,6 +68,8 @@ import { processingOverlayStore } from '../store/processingOverlayStore';
 import { playbackSettingsStore } from '../store/playbackSettingsStore';
 import { resolveEffectiveFormat } from '../utils/effectiveFormat';
 import { getDb } from '../store/persistence/db';
+import { kvStorage } from '../store/persistence';
+import { captureCachedArtists, refreshCachedArtists } from '../db/repository/cachedArtists';
 import { getAlbumDetail, getPlaylistDetail } from '../db/repository/details';
 import { albumIdsWithSongs } from '../db/repository/songs';
 import { countStarredSongs, listAllStarredSongs, starredItemOf } from '../db/repository/favorites';
@@ -82,6 +84,7 @@ import {
   resolveDisplayImage,
 } from './imageCacheService';
 import { coverArtForAlbum, coverArtForPlaylist } from '../utils/coverArtId';
+import { fireAndForget } from '../utils/fireAndForget';
 import { runPool } from '../utils/promisePool';
 
 /* ------------------------------------------------------------------ */
@@ -301,6 +304,27 @@ export async function deferredMusicCacheInit(): Promise<void> {
   scheduleRecalculate();
 
   await recoverStalledDownloadsAsync();
+
+  await backfillCachedArtistsOnce();
+}
+
+const CACHED_ARTISTS_BACKFILL_KEY = 'substreamer-cached-artists-backfill';
+
+/**
+ * Give downloads made before `cached_artists` existed their artist rows, once per install
+ * (logout's KV clear re-arms it). A failure leaves the flag unset, so the next launch retries.
+ */
+async function backfillCachedArtistsOnce(): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  try {
+    if ((await kvStorage.getItem(CACHED_ARTISTS_BACKFILL_KEY)) !== null) return;
+    await refreshCachedArtists(db, { all: false });
+    await kvStorage.setItem(CACHED_ARTISTS_BACKFILL_KEY, 'done');
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn('[musicCacheService] cached-artists backfill failed:', errMessage(e));
+  }
 }
 
 /** In-flight populate promise for coalescing concurrent callers. */
@@ -1120,6 +1144,24 @@ async function processQueue(): Promise<void> {
   }
 }
 
+/**
+ * Record a completed download's artists in `cached_artists`, so they stay browsable offline.
+ * Ids and fallback names come from memory: the item's own rows are still in the un-awaited
+ * completion batch, so they must not be read here. Fire-and-forget; never fails the item.
+ */
+function captureDownloadArtists(
+  item: Omit<CachedItemMeta, 'songIds'>,
+  songs: readonly CachedSongMeta[],
+): void {
+  const db = getDb();
+  if (!db) return;
+  const entries = [
+    { id: item.albumMeta?.artistId, name: item.albumMeta?.artist },
+    ...songs.map((s) => ({ id: s.artistId, name: s.artist })),
+  ];
+  fireAndForget(captureCachedArtists(db, entries), 'musicCache.captureArtists');
+}
+
 function registerTrackToItem(songId: string, itemId: string): void {
   let bucket = trackToItems.get(songId);
   if (!bucket) {
@@ -1448,6 +1490,7 @@ async function downloadItem(queueItem: DownloadQueueItem, myId: number): Promise
     for (const e of edgesForCommit) {
       registerTrackToItem(e.songId, queueItem.itemId);
     }
+    captureDownloadArtists(cachedItem, songsToCommit);
   } else {
     musicCacheStore.getState().updateQueueItem(queueItem.queueId, {
       status: 'error',

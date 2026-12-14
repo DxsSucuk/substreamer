@@ -140,7 +140,8 @@ const mockCountByStatus = jest.fn((status: string) =>
 );
 
 const mockCoverRows: Record<string, string[]> = {
-  cached_albums: [], cached_playlists: [], cached_songs_cover_art: [], cached_songs_cover_art_id: [],
+  cached_albums: [], cached_playlists: [], cached_artists: [], cached_songs_cover_art: [],
+  cached_songs_cover_art_id: [],
 };
 // False simulates a device with no database (getDb() returns null).
 let mockDbAvailable = true;
@@ -273,6 +274,7 @@ beforeEach(() => {
   mockCoverRows.cached_albums = [];
   mockCoverRows.downloaded_song_album_cover_art = [];
   mockCoverRows.cached_playlists = [];
+  mockCoverRows.cached_artists = [];
   mockCoverRows.cached_songs_cover_art = [];
   mockCoverRows.cached_songs_cover_art_id = [];
 });
@@ -322,6 +324,16 @@ describe('enqueueImageRefreshCycle', () => {
 
     const [ids] = mockEnqueueBulk.mock.calls[0];
     expect(ids).toEqual(['al-1_hash', 'pl-1_hash', 'dc-a2:1_0', 'al-2_hash']);
+  });
+
+  it('refresh-downloads includes the cover of every downloaded artist', async () => {
+    mockCoverRows.cached_albums = ['al-1_hash'];
+    mockCoverRows.cached_artists = ['ar-1_hash', 'al-1_hash'];
+
+    await enqueueImageRefreshCycle('refresh-downloads');
+
+    const [ids] = mockEnqueueBulk.mock.calls[0];
+    expect(ids).toEqual(['al-1_hash', 'ar-1_hash']);
   });
 
   // The regression this fixes: cached_items.cover_art_id is frozen at download time and
