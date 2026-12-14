@@ -1881,6 +1881,21 @@ export async function removeDownloadQueueItem(queueId: string): Promise<void> {
   }
 }
 
+/** Remove several queue rows in one statement; their payload rows cascade with them. */
+export async function removeDownloadQueueItems(queueIds: readonly string[]): Promise<void> {
+  if (queueIds.length === 0) return;
+  const db = getDb();
+  if (db === null) return;
+  try {
+    await db.runAsync(
+      'DELETE FROM download_queue WHERE queue_id IN (SELECT value FROM json_each(?));',
+      [JSON.stringify(queueIds)],
+    );
+  } catch {
+    /* dropped */
+  }
+}
+
 /**
  * Partial update of a queue row. Only status / completedSongs / error can be
  * updated via this path; other fields are immutable once the item is queued.

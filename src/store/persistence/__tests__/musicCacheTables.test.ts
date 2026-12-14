@@ -42,6 +42,7 @@ import {
   replaceDownloadQueueSongs,
   removeCachedItemSong,
   removeDownloadQueueItem,
+  removeDownloadQueueItems,
   reorderCachedItemSongs,
   reorderDownloadQueue,
   updateCachedSongBytes,
@@ -651,6 +652,7 @@ function describeDegraded(label: string, install: () => void): void {
       await expect(reorderCachedItemSongs('alb-1', 1, 2)).resolves.toBeUndefined();
       await expect(insertDownloadQueueItem(makeQueueRow(), [])).resolves.toBeNull();
       await expect(removeDownloadQueueItem('q-1')).resolves.toBeUndefined();
+      await expect(removeDownloadQueueItems(['q-1', 'q-2'])).resolves.toBeUndefined();
       await expect(
         updateDownloadQueueItem('q-1', { status: 'downloading' }),
       ).resolves.toBeUndefined();
@@ -689,4 +691,33 @@ describeDegraded('db throws on every call', () => {
     runBatchAsync: rejects,
     runAtomicBatchAsync: rejects,
   } as unknown as InternalDb);
+});
+
+describe('removeDownloadQueueItems', () => {
+  it('deletes exactly the listed rows, keeping the rest', async () => {
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-a' }), []);
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-b' }), []);
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-c' }), []);
+
+    await removeDownloadQueueItems(['q-a', 'q-c']);
+
+    const left = await hydrateDownloadQueueAsync();
+    expect(left.map((q) => q.queueId)).toEqual(['q-b']);
+  });
+
+  it('is a no-op for an empty list', async () => {
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-a' }), []);
+
+    await removeDownloadQueueItems([]);
+
+    expect(countDownloadQueueItems()).toBe(1);
+  });
+
+  it('ignores ids that are not queued', async () => {
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-a' }), []);
+
+    await removeDownloadQueueItems(['q-missing']);
+
+    expect(countDownloadQueueItems()).toBe(1);
+  });
 });

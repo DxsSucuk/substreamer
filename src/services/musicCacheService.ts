@@ -2205,14 +2205,32 @@ export async function cancelDownload(queueId: string): Promise<void> {
  * Completed (cached) items are not affected.
  */
 export async function clearDownloadQueue(): Promise<void> {
-  const queue = [...musicCacheStore.getState().downloadQueue];
-  for (const item of queue) {
-    // Serial: each cancel reads its payload before dropping the row, and the resume
-    // below must not restart an item that is still being cancelled.
+  const active = await removeNotStartedQueueItems();
+  // Only an item with transfers in flight can own .tmp files, so only those go through
+  // cancelDownload (payload read + sweep). Serial, so the resume below cannot restart one.
+  for (const queueId of active) {
     // eslint-disable-next-line no-await-in-loop
-    await cancelDownload(item.queueId);
+    await cancelDownload(queueId);
   }
   resumeIfSpaceAvailable();
+}
+
+/**
+ * Remove every queue item in the current snapshot that is not downloading, in one SQL
+ * delete. Returns the ids of the snapshot's items that are downloading.
+ */
+async function removeNotStartedQueueItems(): Promise<string[]> {
+  const snapshot = musicCacheStore.getState().downloadQueue.map((q) => q.queueId);
+  // An enqueue's rows may still be parked in a batch; deleting first would let them
+  // land afterwards and bring the item back on the next hydrate.
+  await Promise.all(snapshot.map((id) => whenQueuePayloadWritten(id)));
+  const inSnapshot = new Set(snapshot);
+  const live = musicCacheStore.getState().downloadQueue.filter((q) => inSnapshot.has(q.queueId));
+  await musicCacheStore.getState().removeQueueItems(
+    live.filter((q) => q.status !== 'downloading').map((q) => q.queueId),
+  );
+  scheduleRecalculate();
+  return live.filter((q) => q.status === 'downloading').map((q) => q.queueId);
 }
 
 /**
@@ -2225,12 +2243,7 @@ export async function clearDownloadQueue(): Promise<void> {
  * clean complete row, and the untouched queued items never created rows at all.
  */
 export async function clearQueuedDownloads(): Promise<void> {
-  const queue = [...musicCacheStore.getState().downloadQueue];
-  for (const item of queue) {
-    if (item.status === 'downloading') continue;
-    // eslint-disable-next-line no-await-in-loop
-    await cancelDownload(item.queueId);
-  }
+  await removeNotStartedQueueItems();
 }
 
 /**

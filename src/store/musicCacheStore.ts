@@ -33,6 +33,7 @@ import {
   markDownloadComplete,
   removeCachedItemSong as removeCachedItemSongRow,
   removeDownloadQueueItem,
+  removeDownloadQueueItems,
   reorderCachedItemSongs as reorderCachedItemSongsRow,
   reorderDownloadQueue,
   updateCachedSongBytes,
@@ -162,6 +163,8 @@ export interface MusicCacheState {
    */
   enqueueTopUp: (draft: DownloadQueueDraft, songs: readonly Child[]) => void;
   removeFromQueue: (queueId: string) => void;
+  /** Bulk removal: one SQL delete, then the mirror. Resolves when the delete settled. */
+  removeQueueItems: (queueIds: readonly string[]) => Promise<void>;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   updateQueueItem: (
     queueId: string,
@@ -438,6 +441,14 @@ export const musicCacheStore = create<MusicCacheState>()((set, get) => ({
   removeFromQueue: (queueId) => {
     removeDownloadQueueItem(queueId);
     set((state) => ({ downloadQueue: dropFromQueueMirror(state.downloadQueue, queueId) }));
+  },
+
+  removeQueueItems: (queueIds) => {
+    if (queueIds.length === 0) return Promise.resolve();
+    const written = removeDownloadQueueItems(queueIds);
+    const removed = new Set(queueIds);
+    set((state) => ({ downloadQueue: state.downloadQueue.filter((q) => !removed.has(q.queueId)) }));
+    return written;
   },
 
   reorderQueue: (fromIndex, toIndex) => {

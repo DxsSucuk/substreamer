@@ -25,6 +25,7 @@ import {
   readDownloadQueueSongsAsync,
   readQueuedSongStatus,
   removeDownloadQueueItem,
+  removeDownloadQueueItems,
   updateDownloadQueueItem,
   type DownloadQueueRow,
 } from '../musicCacheTables';
@@ -565,5 +566,19 @@ describe('migrateDownloadQueueSongs', () => {
     expect(storedSongCount('q-a')).toBe(2);
     expect(storedSongCount('q-b')).toBe(0);
     expect(lines.at(-1)).toContain('converted 1/2');
+  });
+});
+
+describe('removeDownloadQueueItems — payload', () => {
+  it('drops the payload of the removed rows and keeps the others', async () => {
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-a' }), [song('s-a')]);
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-b' }), [song('s-b')]);
+    await insertDownloadQueueItem(makeQueueRow({ queueId: 'q-c' }), [song('s-c')]);
+
+    await removeDownloadQueueItems(['q-a', 'q-c']);
+
+    expect(await readDownloadQueueSongRefsAsync('q-a')).toEqual([]);
+    expect(await readDownloadQueueSongRefsAsync('q-c')).toEqual([]);
+    expect((await readDownloadQueueSongRefsAsync('q-b')).map((s) => s.id)).toEqual(['s-b']);
   });
 });

@@ -305,6 +305,9 @@ jest.mock('../../store/persistence/musicCacheTables', () => {
     removeDownloadQueueItem: jest.fn((queueId: string) => {
       queueSongs.delete(queueId);
     }),
+    removeDownloadQueueItems: jest.fn(async (queueIds: readonly string[]) => {
+      for (const queueId of queueIds) queueSongs.delete(queueId);
+    }),
     updateDownloadQueueItem: jest.fn(),
     reorderDownloadQueue: jest.fn(),
     markDownloadComplete: jest.fn((queueId, item, songs, incomingEdges) => {
@@ -3591,5 +3594,77 @@ describe('waitForTrackMapsReady', () => {
         expect(resolved).toBe(true);
       });
     });
+  });
+});
+
+describe('bulk queue clearing', () => {
+  const tables = () =>
+    jest.requireMock('../../store/persistence/musicCacheTables') as {
+      removeDownloadQueueItems: jest.Mock;
+      readDownloadQueueSongRefsAsync: jest.Mock;
+    };
+  const queueItem = (queueId: string, status: 'queued' | 'downloading' | 'error', position: number) => ({
+    queueId,
+    itemId: `album-${queueId}`,
+    type: 'album' as const,
+    name: 'X',
+    status,
+    totalSongs: 1,
+    completedSongs: 0,
+    addedAt: position,
+    queuePosition: position,
+    songsJson: JSON.stringify([{ id: `track-${queueId}` }]),
+  });
+
+  beforeEach(() => {
+    tables().removeDownloadQueueItems.mockClear();
+    tables().readDownloadQueueSongRefsAsync.mockClear();
+  });
+
+  it('clearDownloadQueue deletes the not-started items in one call and cancels only the active one', async () => {
+    musicCacheStore.setState({
+      downloadQueue: [
+        queueItem('q1', 'downloading', 1),
+        queueItem('q2', 'queued', 2),
+        queueItem('q3', 'queued', 3),
+        queueItem('q4', 'error', 4),
+      ],
+    } as never);
+
+    await clearDownloadQueue();
+
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledTimes(1);
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q2', 'q3', 'q4']);
+    expect(tables().readDownloadQueueSongRefsAsync.mock.calls.map((c) => c[0])).toEqual(['q1']);
+    expect(musicCacheStore.getState().downloadQueue).toEqual([]);
+  });
+
+  it('keeps an item enqueued while the clear is running', async () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('q1', 'queued', 1)] } as never);
+
+    const clearing = clearDownloadQueue();
+    musicCacheStore.setState((s) => ({
+      downloadQueue: [...s.downloadQueue, queueItem('q-new', 'queued', 2)],
+    }));
+    await clearing;
+
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.queueId)).toEqual(['q-new']);
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q1']);
+  });
+
+  it('clearQueuedDownloads deletes the not-started items in one call and leaves the active one', async () => {
+    musicCacheStore.setState({
+      downloadQueue: [
+        queueItem('q1', 'downloading', 1),
+        queueItem('q2', 'queued', 2),
+        queueItem('q3', 'error', 3),
+      ],
+    } as never);
+
+    await clearQueuedDownloads();
+
+    expect(tables().removeDownloadQueueItems).toHaveBeenCalledWith(['q2', 'q3']);
+    expect(tables().readDownloadQueueSongRefsAsync).not.toHaveBeenCalled();
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.queueId)).toEqual(['q1']);
   });
 });
