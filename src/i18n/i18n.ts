@@ -137,7 +137,8 @@ function getDeviceLocale(): string {
   }
 }
 
-function getInitialLocale(): string {
+/** The app language: the stored choice, else the device locale, else English. */
+export function getInitialLocale(): string {
   const stored = localeStore.getState().locale;
   if (stored && SUPPORTED_LOCALE_CODES.includes(stored)) return stored;
   const device = getDeviceLocale();

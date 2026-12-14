@@ -5,7 +5,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { BottomSheet } from './BottomSheet';
 import { useTheme } from '../hooks/useTheme';
-import { i18n } from '../i18n';
+import { getInitialLocale, i18n } from '../i18n';
 import { SUPPORTED_LANGUAGES } from '../i18n/languages';
 import { localeStore } from '../store/localeStore';
 
@@ -31,8 +31,8 @@ export function LanguageSelector({ variant = 'settings' }: LanguageSelectorProps
   const handleSelect = useCallback(
     (code: string | null) => {
       setLocale(code);
-      const resolvedCode = code ?? 'en';
-      i18n.changeLanguage(resolvedCode);
+      // "Device default" (null) resolves to the device locale, as at launch.
+      i18n.changeLanguage(getInitialLocale());
       setSheetVisible(false);
     },
     [setLocale],
