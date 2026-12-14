@@ -36,7 +36,9 @@ import {
 import { checkStorageLimit } from './storageService';
 import { beginDownload, clearDownload } from './downloadSpeedTracker';
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
+import { queueLyricsPrefetch } from './lyricsPrefetchService';
 import { favoritesStore } from '../store/favoritesStore';
+import { cancelLyricsPrefetch } from '../store/lyricsStore';
 import { storageLimitStore } from '../store/storageLimitStore';
 import {
   musicCacheStore,
@@ -776,6 +778,7 @@ export function haltDownloadWorkers(): void {
   processingId++;
   isProcessing = false;
   musicCacheStore.setState({ downloadQueue: [] });
+  cancelLyricsPrefetch();
 }
 
 export async function forceRecoverDownloadsAsync(): Promise<void> {
@@ -1491,6 +1494,8 @@ async function downloadItem(queueItem: DownloadQueueItem, myId: number): Promise
       registerTrackToItem(e.songId, queueItem.itemId);
     }
     captureDownloadArtists(cachedItem, songsToCommit);
+    // Lyrics for the songs this run transferred, so they show offline.
+    void queueLyricsPrefetch([...childBySongId.values()]);
   } else {
     musicCacheStore.getState().updateQueueItem(queueItem.queueId, {
       status: 'error',
@@ -2294,6 +2299,7 @@ export async function clearQueuedDownloads(): Promise<void> {
  * number of bytes freed.
  */
 export async function clearMusicCache(): Promise<number> {
+  cancelLyricsPrefetch();
   const dir = ensureCacheDir();
   const freedBytes = await getDirectorySizeAsync(dir.uri);
 

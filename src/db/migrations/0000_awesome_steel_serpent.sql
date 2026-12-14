@@ -764,6 +764,11 @@ CREATE TABLE `lyrics` (
 	`source` text
 );
 --> statement-breakpoint
+CREATE TABLE `lyrics_absent` (
+	`song_id` text PRIMARY KEY NOT NULL,
+	`checked_at` integer NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE `mbid_overrides` (
 	`type` text NOT NULL,
 	`entity_id` text NOT NULL,

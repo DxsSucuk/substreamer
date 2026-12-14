@@ -661,7 +661,7 @@
   "cachedLyrics": "Cached lyrics",
   "browseCachedLyrics": "Browse cached lyrics",
   "noCachedLyrics": "No cached lyrics",
-  "cachedLyricsAppearHere": "Lyrics are cached as you play tracks with a player screen open.",
+  "cachedLyricsAppearHere": "Lyrics are cached when you download songs and as you play tracks with a player screen open.",
   "shuffling": "Shuffling…",
   "clearQueue": "Clear Queue",
   "clearQueueMessage": "This will stop playback and clear the queue.",

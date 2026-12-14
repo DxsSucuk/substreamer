@@ -167,6 +167,26 @@ export async function rekeyPlainColumns(db: InternalDb): Promise<void> {
 }
 
 /**
+ * Drop lyrics held under an old id when the canonical id already has them. Runs BEFORE
+ * {@link rekeyPlainColumns}: `UPDATE OR IGNORE` would leave the old `lyrics` row in place
+ * but still move its `lyric_lines` beyond the canonical set's length, grafting a tail onto
+ * the canonical lyrics. The old lines cascade with their parent. Duplicate "none found"
+ * markers go the same way.
+ */
+export async function deleteLyricsSupersededByCanonical(db: InternalDb): Promise<void> {
+  const superseded = (table: string): BatchCommand => [
+    `DELETE FROM "${table}" `
+    + `WHERE song_id IN (SELECT old_id FROM ${ID_MAP_TABLE}) `
+    + 'AND EXISTS ('
+    + `  SELECT 1 FROM "${table}" canonical `
+    + `  WHERE canonical.song_id = (SELECT new_id FROM ${ID_MAP_TABLE} `
+    + `                             WHERE old_id = "${table}".song_id))`,
+    [],
+  ];
+  await db.runAtomicBatchAsync([superseded('lyrics'), superseded('lyrics_absent')]);
+}
+
+/**
  * Remove rows the re-key could not move because the canonical id was already taken.
  *
  * Only the tables with a re-keyed single-column primary key can strand a row this way. A row

@@ -13,6 +13,7 @@
  * cached entry offline anyway). One run at a time. Bounded concurrency.
  */
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
+import { queueLyricsPrefetch } from './lyricsPrefetchService';
 import { downloadedMetadataRefreshStore } from '../store/downloadedMetadataRefreshStore';
 import { musicCacheStore } from '../store/musicCacheStore';
 import { offlineModeStore } from '../store/offlineModeStore';
@@ -49,6 +50,14 @@ export async function refreshDownloadedMetadata(opts: {
   const outcome = await fetchDownloadedMetadata(opts);
   await repairAlbumItemCovers();
   await recaptureCachedArtists();
+  // The manual refresh also backfills lyrics for every downloaded song, in the background.
+  // Songs with stored lyrics or a "none found" marker are skipped.
+  if (opts.mode === 'all') {
+    const songs = Object.values(musicCacheStore.getState().cachedSongs);
+    void queueLyricsPrefetch(
+      songs.map((song) => ({ id: song.id, artist: song.artist, title: song.title })),
+    );
+  }
   return outcome;
 }
 

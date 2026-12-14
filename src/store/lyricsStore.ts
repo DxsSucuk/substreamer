@@ -17,6 +17,18 @@ export function invalidateLyricsWrites(): void {
   writeGeneration++;
 }
 
+// Bumped to cancel the background prefetch of downloaded songs' lyrics: a prefetch writes
+// only while the generation it was queued under is current.
+let prefetchGeneration = 0;
+
+export function cancelLyricsPrefetch(): void {
+  prefetchGeneration++;
+}
+
+export function lyricsPrefetchGeneration(): number {
+  return prefetchGeneration;
+}
+
 export type LyricsErrorKind = 'timeout' | 'error';
 
 interface LyricsState {
@@ -147,6 +159,7 @@ export const lyricsStore = create<LyricsState>()((set, get) => {
     },
 
     clearLyrics: async () => {
+      cancelLyricsPrefetch();
       set({ entries: {}, loading: {}, errors: {}, revision: get().revision + 1 });
       await clearAllLyrics();
     },

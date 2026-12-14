@@ -111,6 +111,11 @@ jest.mock('../imageCacheService', () => ({
 
 jest.mock('../subsonicService');
 
+const mockQueueLyricsPrefetch = jest.fn((_songs: unknown[]) => Promise.resolve());
+jest.mock('../lyricsPrefetchService', () => ({
+  queueLyricsPrefetch: (songs: unknown[]) => mockQueueLyricsPrefetch(songs),
+}));
+
 const mockFetchAlbum = jest.fn();
 const mockAlbumDetailAlbums: { value: Record<string, any> } = { value: {} };
 const mockFetchPlaylist = jest.fn();
@@ -3874,5 +3879,69 @@ describe('cached_artists capture and backfill', () => {
     }
     expect(repo().refreshCachedArtists).not.toHaveBeenCalled();
     expect(kv.kvStorage.getItem(BACKFILL_KEY)).toBeNull();
+  });
+});
+
+describe('lyrics for downloaded songs', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const lyrics = require('../../store/lyricsStore') as typeof import('../../store/lyricsStore');
+
+  beforeEach(() => {
+    mockQueueLyricsPrefetch.mockClear();
+  });
+
+  it('queues the songs this run transferred once the item completes, not the ones it already had', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    seedSong(makeCachedSong('ly-old', { albumId: 'album-ly' }));
+    const album = {
+      id: 'album-ly',
+      name: 'Lyrics',
+      artist: 'Album Artist',
+      coverArt: 'c',
+      song: [
+        makeChild('ly-old', { albumId: 'album-ly' }),
+        makeChild('ly-new', { albumId: 'album-ly', title: 'New', artist: 'Singer' }),
+      ],
+    };
+    mockAlbumDetailAlbums.value = { 'album-ly': album };
+    mockFetchAlbum.mockResolvedValue(album);
+
+    await enqueueAlbumDownload('album-ly');
+    await waitForQueueIdle();
+
+    expect(musicCacheStore.getState().cachedItems['album-ly']).toBeDefined();
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledTimes(1);
+    const [songs] = mockQueueLyricsPrefetch.mock.calls[0] as unknown as [Child[]];
+    expect(songs.map((s) => [s.id, s.title, s.artist])).toEqual([['ly-new', 'New', 'Singer']]);
+  });
+
+  it('queues nothing for an item that did not complete', async () => {
+    mockFileExists = true;
+    mockDownloadFileAsyncWithProgress.mockRejectedValue(new Error('network'));
+    const album = { id: 'album-fail', name: 'F', song: [makeChild('ly-f', { albumId: 'album-fail' })] };
+    mockAlbumDetailAlbums.value = { 'album-fail': album };
+    mockFetchAlbum.mockResolvedValue(album);
+
+    await enqueueAlbumDownload('album-fail');
+    await waitForQueueIdle();
+
+    expect(musicCacheStore.getState().downloadQueue.find((q) => q.itemId === 'album-fail')?.status)
+      .toBe('error');
+    expect(mockQueueLyricsPrefetch).not.toHaveBeenCalled();
+  });
+
+  it('halting the workers cancels the prefetch', () => {
+    const before = lyrics.lyricsPrefetchGeneration();
+    haltDownloadWorkers();
+    expect(lyrics.lyricsPrefetchGeneration()).toBe(before + 1);
+  });
+
+  it('clearing the music cache cancels the prefetch', async () => {
+    mockGetDirectorySizeAsync.mockResolvedValue(0);
+    const before = lyrics.lyricsPrefetchGeneration();
+    await clearMusicCache();
+    expect(lyrics.lyricsPrefetchGeneration()).toBe(before + 1);
   });
 });

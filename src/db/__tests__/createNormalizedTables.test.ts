@@ -146,6 +146,12 @@ describe('drop scope', () => {
     expect(normalizedTableNames()).not.toContain('cached_artists');
   });
 
+  it('drops the "none found" lyrics markers at logout, with the lyrics they belong to', () => {
+    expect(normalizedTableNames()).toEqual(
+      expect.arrayContaining(['lyrics', 'lyric_lines', 'lyrics_absent']),
+    );
+  });
+
   it('never exposes a kept table as droppable', () => {
     const droppable = new Set(normalizedTableNames());
     for (const kept of KEPT_TABLES) expect(droppable.has(kept)).toBe(false);

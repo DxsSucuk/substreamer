@@ -15,7 +15,9 @@ jest.mock('../../../store/syncStatusStore', () => ({
 }));
 
 jest.mock('../../../db/createNormalizedTables', () => ({
-  MODEL_TABLES: ['songs', 'albums', 'queue_snapshots', 'mbid_overrides'],
+  MODEL_TABLES: [
+    'songs', 'albums', 'queue_snapshots', 'mbid_overrides', 'lyrics', 'lyric_lines', 'lyrics_absent',
+  ],
 }));
 
 import { discardLibrary, libraryTablesToClear } from '../reidLibrary';
@@ -37,6 +39,10 @@ describe('discardLibrary', () => {
     // Bookmarks and MBID corrections are user-authored; a re-key is the same server.
     expect(cleared).not.toContain('queue_snapshots');
     expect(cleared).not.toContain('mbid_overrides');
+    // The sync does not refill lyrics, so they are re-keyed rather than discarded.
+    expect(cleared).not.toContain('lyrics');
+    expect(cleared).not.toContain('lyric_lines');
+    expect(cleared).not.toContain('lyrics_absent');
   });
 
   it('quiesces the pool before its batch, so a stranded savepoint cannot fail it', async () => {

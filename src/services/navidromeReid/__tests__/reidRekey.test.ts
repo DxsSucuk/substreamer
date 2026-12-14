@@ -10,6 +10,7 @@ import { ensureNormalizedSchema } from '../../../db/createNormalizedTables';
 import { getDb } from '../../../store/persistence/db';
 import { buildIdMap, createIdMap, dropIdMap, idMapSize, loadIdMap } from '../reidMap';
 import {
+  deleteLyricsSupersededByCanonical,
   deleteSupersededRows,
   rekeyEmbeddedIds,
   rekeyPlainColumns,
@@ -28,7 +29,7 @@ beforeEach(async () => {
   ensureNormalizedSchema(db);
   for (const t of [
     'cached_item_songs', 'cached_songs', 'cached_albums', 'cached_playlists', 'cached_items',
-    'cached_artists',
+    'cached_artists', 'lyrics', 'lyrics_absent',
   ]) {
     await db.runAsync(`DELETE FROM ${t};`);
   }
@@ -286,6 +287,77 @@ describe('cached_artists', () => {
 
     expect(await db.getAllAsync('SELECT artist_id, name FROM cached_artists')).toEqual([
       { artist_id: canonical, name: 'New' },
+    ]);
+  });
+});
+
+describe('lyrics', () => {
+  async function seedLyrics(songId: string, lines: string[]): Promise<void> {
+    await db.runAsync("INSERT INTO lyrics (song_id, title, synced) VALUES (?, 'T', 0)", [songId]);
+    for (const [pos, text] of lines.entries()) {
+      await db.runAsync(
+        'INSERT INTO lyric_lines (song_id, pos, start_ms, text) VALUES (?, ?, 0, ?)',
+        [songId, pos, text],
+      );
+    }
+  }
+  const linesOf = (songId: string) =>
+    db.getAllAsync<{ text: string }>(
+      'SELECT text FROM lyric_lines WHERE song_id = ? ORDER BY pos',
+      [songId],
+    ).then((rows) => rows.map((r) => r.text));
+
+  it('moves stored lyrics, their lines and a "none found" marker to the canonical id', async () => {
+    const withLyrics = hex('1a1a');
+    const without = hex('2b2b');
+    await seedLyrics(withLyrics, ['one', 'two']);
+    await db.runAsync('INSERT INTO lyrics_absent (song_id, checked_at) VALUES (?, 1)', [without]);
+
+    await buildIdMap(db);
+    const map = await loadIdMap(db);
+    await deleteLyricsSupersededByCanonical(db);
+    await rekeyPlainColumns(db);
+
+    const canonical = map.get(withLyrics) as string;
+    expect(canonical).toBeDefined();
+    expect(await db.getAllAsync('SELECT song_id FROM lyrics')).toEqual([{ song_id: canonical }]);
+    expect(await linesOf(canonical)).toEqual(['one', 'two']);
+    expect(await db.getAllAsync('SELECT song_id FROM lyrics_absent')).toEqual([
+      { song_id: map.get(without) },
+    ]);
+    expect(await db.getAllAsync('PRAGMA foreign_key_check;')).toEqual([]);
+  });
+
+  it('keeps the canonical lyrics whole when both ids hold some', async () => {
+    const legacy = hex('3c3c');
+    await seedLyrics(legacy, ['old 1', 'old 2', 'old 3']);
+    await buildIdMap(db);
+    const canonical = (await loadIdMap(db)).get(legacy) as string;
+    await seedLyrics(canonical, ['new 1']);
+
+    await deleteLyricsSupersededByCanonical(db);
+    await rekeyPlainColumns(db);
+    await deleteSupersededRows(db);
+
+    // Without the delete, lines 2 and 3 of the old lyrics move onto the canonical song.
+    expect(await db.getAllAsync('SELECT song_id FROM lyrics')).toEqual([{ song_id: canonical }]);
+    expect(await linesOf(canonical)).toEqual(['new 1']);
+    expect(await linesOf(legacy)).toEqual([]);
+    expect(await db.getAllAsync('PRAGMA foreign_key_check;')).toEqual([]);
+  });
+
+  it('drops a duplicate "none found" marker', async () => {
+    const legacy = hex('4d4d');
+    await db.runAsync('INSERT INTO lyrics_absent (song_id, checked_at) VALUES (?, 1)', [legacy]);
+    await buildIdMap(db);
+    const canonical = (await loadIdMap(db)).get(legacy) as string;
+    await db.runAsync('INSERT INTO lyrics_absent (song_id, checked_at) VALUES (?, 2)', [canonical]);
+
+    await deleteLyricsSupersededByCanonical(db);
+    await rekeyPlainColumns(db);
+
+    expect(await db.getAllAsync('SELECT song_id, checked_at FROM lyrics_absent')).toEqual([
+      { song_id: canonical, checked_at: 2 },
     ]);
   });
 });

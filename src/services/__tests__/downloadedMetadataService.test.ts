@@ -24,7 +24,10 @@ const mockCacheState = {
     string,
     { type: string; parentAlbumId?: string; songIds?: string[]; coverArtId?: string }
   >,
-  cachedSongs: {} as Record<string, { id: string; albumId?: string | null; srcAlbumId?: string }>,
+  cachedSongs: {} as Record<
+    string,
+    { id: string; albumId?: string | null; srcAlbumId?: string; title?: string; artist?: string }
+  >,
 };
 const mockAlbumState = { albums: {} as Record<string, unknown> };
 const mockPlaylistState = { playlists: {} as Record<string, unknown> };
@@ -56,6 +59,11 @@ jest.mock('../../store/musicCacheStore', () => ({
 jest.mock('../detailFetchService', () => ({
   fetchAlbumDetail: (id: string, opts?: { prefetchCovers?: boolean }) => mockFetchAlbum(id, opts),
   fetchPlaylistDetail: (id: string, opts?: { prefetchCovers?: boolean }) => mockFetchPlaylist(id, opts),
+}));
+
+const mockQueueLyricsPrefetch = jest.fn((_songs: unknown[]) => Promise.resolve());
+jest.mock('../lyricsPrefetchService', () => ({
+  queueLyricsPrefetch: (songs: unknown[]) => mockQueueLyricsPrefetch(songs),
 }));
 
 const mockDbHandle: { value: unknown } = { value: {} };
@@ -102,6 +110,7 @@ beforeEach(() => {
   mockFetchPlaylist.mockClear();
   mockDbHandle.value = {};
   mockRefreshCachedArtists.mockReset();
+  mockQueueLyricsPrefetch.mockClear();
 });
 
 describe('refreshDownloadedMetadata — outcome shape', () => {
@@ -278,5 +287,30 @@ describe('downloaded artist re-capture', () => {
     await refreshDownloadedMetadata({ mode: 'missing' });
 
     expect(mockRefreshCachedArtists).not.toHaveBeenCalled();
+  });
+});
+
+describe('lyrics backfill', () => {
+  it('the full refresh queues lyrics for every downloaded song', async () => {
+    mockCacheState.cachedSongs = {
+      s1: { id: 's1', title: 'One', artist: 'A' },
+      s2: { id: 's2', title: 'Two', artist: 'B' },
+    };
+
+    await refreshDownloadedMetadata({ mode: 'all' });
+
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledTimes(1);
+    expect(mockQueueLyricsPrefetch).toHaveBeenCalledWith([
+      { id: 's1', title: 'One', artist: 'A' },
+      { id: 's2', title: 'Two', artist: 'B' },
+    ]);
+  });
+
+  it('the launch-time "missing" pass queues none', async () => {
+    mockCacheState.cachedSongs = { s1: { id: 's1', title: 'One', artist: 'A' } };
+
+    await refreshDownloadedMetadata({ mode: 'missing' });
+
+    expect(mockQueueLyricsPrefetch).not.toHaveBeenCalled();
   });
 });

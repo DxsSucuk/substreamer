@@ -91,6 +91,8 @@ import { syncStatusStore } from '../syncStatusStore';
 import { migrationGateStore } from '../migrationGateStore';
 import { clearImageCache } from '../../services/imageCacheService';
 import { clearMusicCache } from '../../services/musicCacheService';
+import { queueLyricsPrefetch } from '../../services/lyricsPrefetchService';
+import { settleDbWrites } from '../../test-utils/settleDbWrites';
 
 beforeEach(() => {
   (clearKvStorage as jest.Mock).mockClear();
@@ -107,6 +109,43 @@ describe('resetAllStores', () => {
     await resetAllStores();
     expect(invalidate).toHaveBeenCalledTimes(1);
     invalidate.mockRestore();
+  });
+
+  it('cancels the download lyrics prefetch before the tables are reset', async () => {
+    const lyrics = require('../lyricsStore') as typeof import('../lyricsStore');
+    const cancel = jest.spyOn(lyrics, 'cancelLyricsPrefetch');
+    const awaitIdle = awaitDbWritesIdle as jest.Mock;
+    awaitIdle.mockClear();
+    await resetAllStores();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(awaitIdle.mock.invocationCallOrder[0]);
+    cancel.mockRestore();
+  });
+
+  it('writes nothing from a lyrics prefetch that resolves after the logout', async () => {
+    const { fetchLyricsForTrack } = jest.requireMock('../../services/subsonicService') as {
+      fetchLyricsForTrack: jest.Mock;
+    };
+    let answer!: (result: unknown) => void;
+    fetchLyricsForTrack.mockImplementationOnce(
+      () => new Promise((resolve) => { answer = resolve; }),
+    );
+    const prefetch = queueLyricsPrefetch([{ id: 'old-account-song', title: 'T', artist: 'A' }]);
+    for (let i = 0; i < 20 && fetchLyricsForTrack.mock.calls.length === 0; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => { setImmediate(r); });
+    }
+    expect(fetchLyricsForTrack).toHaveBeenCalledTimes(1);
+
+    await resetAllStores();
+    answer({
+      status: 'found',
+      data: { synced: false, lines: [{ startMs: 0, text: 'old' }], offsetMs: 0, source: 'classic' },
+    });
+    await prefetch;
+    await settleDbWrites();
+
+    expect(getDb()!.getAllSync('SELECT song_id FROM lyrics')).toEqual([]);
   });
 
   it('clears SQLite storage', async () => {

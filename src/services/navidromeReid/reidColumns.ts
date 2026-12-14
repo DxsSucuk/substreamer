@@ -55,6 +55,11 @@ export const REID_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   // User-authored corrections, which have no server copy at all.
   mbid_overrides: ['entity_id'],
   scrobble_exclusions: ['entity_id'],
+
+  // Stored lyrics and the download prefetch's "none found" markers.
+  lyrics: ['song_id'],
+  lyric_lines: ['song_id'],
+  lyrics_absent: ['song_id'],
 };
 
 /** Columns that LOOK like ids and must never be rewritten, with the reason. */
@@ -167,6 +172,9 @@ export const FK_CLUSTERS: readonly (readonly ClusterMember[])[] = [
   ],
   [{ table: 'mbid_overrides' }],
   [{ table: 'scrobble_exclusions' }],
+  // lyrics.song_id is the PK; lyric_lines holds an FK to it.
+  [{ table: 'lyrics' }, { table: 'lyric_lines' }],
+  [{ table: 'lyrics_absent' }],
 ];
 
 /**

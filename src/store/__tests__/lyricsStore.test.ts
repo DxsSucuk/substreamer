@@ -17,7 +17,12 @@ jest.mock('../../services/subsonicService', () => ({
 
 import { getLyricsForTrack, type LyricsData } from '../../services/subsonicService';
 import { clearAllLyrics, deleteLyrics, loadLyrics, saveLyrics } from '../persistence/lyricsTable';
-import { invalidateLyricsWrites, lyricsStore } from '../lyricsStore';
+import {
+  cancelLyricsPrefetch,
+  invalidateLyricsWrites,
+  lyricsPrefetchGeneration,
+  lyricsStore,
+} from '../lyricsStore';
 import { offlineModeStore } from '../offlineModeStore';
 
 const mockGetLyrics = getLyricsForTrack as jest.MockedFunction<typeof getLyricsForTrack>;
@@ -331,6 +336,26 @@ describe('lyricsStore.clearLyrics', () => {
     expect(lyricsStore.getState().loading).toEqual({});
     expect(lyricsStore.getState().errors).toEqual({});
     expect(mockClearAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the download prefetch, so a result in flight is not written back', async () => {
+    const before = lyricsPrefetchGeneration();
+
+    await lyricsStore.getState().clearLyrics();
+
+    expect(lyricsPrefetchGeneration()).toBe(before + 1);
+  });
+});
+
+describe('cancelLyricsPrefetch', () => {
+  it('moves the prefetch generation and leaves the player writes alone', async () => {
+    const before = lyricsPrefetchGeneration();
+    cancelLyricsPrefetch();
+    expect(lyricsPrefetchGeneration()).toBe(before + 1);
+
+    mockGetLyrics.mockResolvedValue(sample);
+    await lyricsStore.getState().fetchLyrics('t-player', 'A', 'B');
+    expect(mockSave).toHaveBeenCalledTimes(1);
   });
 });
 

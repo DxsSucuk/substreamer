@@ -685,6 +685,14 @@ export const lyricLines = sqliteTable(
   (t) => ({ pk: primaryKey({ columns: [t.songId, t.pos] }) }),
 );
 
+/** Songs the download prefetch asked about and the server answered with no lyrics, so a
+ *  later Refresh does not ask again. Read only by that prefetch; the player still asks.
+ *  No FK to `songs`, like `lyrics`. */
+export const lyricsAbsent = sqliteTable('lyrics_absent', {
+  songId: text('song_id').primaryKey(),
+  checkedAt: integer('checked_at').notNull(),
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Album children
 // ─────────────────────────────────────────────────────────────────────────────

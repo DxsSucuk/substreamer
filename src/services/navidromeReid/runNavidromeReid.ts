@@ -60,6 +60,7 @@ import { appendReidLog } from './reidMigrationLog';
 import { dataModelUpgradeInFlight } from '../dataModelUpgradeService';
 import { MIGRATION_DONE_KEY, MIGRATION_VERSION } from '../normalizedMigrationKey';
 import {
+  deleteLyricsSupersededByCanonical,
   deleteSupersededRows,
   rekeyEmbeddedIds,
   rekeyPlainColumns,
@@ -359,6 +360,7 @@ async function execute(verdict: string): Promise<void> {
     await clearImageQueue();
 
     gate.beginStage('updatingDownloads');
+    await deleteLyricsSupersededByCanonical(db);
     await rekeyPlainColumns(db);
     const superseded = await deleteSupersededRows(db);
     const embedded = await rekeyEmbeddedIds(db, (done, total) => {

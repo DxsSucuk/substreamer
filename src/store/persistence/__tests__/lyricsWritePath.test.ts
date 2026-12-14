@@ -21,11 +21,13 @@ import {
   deleteLyrics,
   listCachedLyrics,
   loadLyrics,
+  lyricsSongIdsPresent,
+  markLyricsAbsent,
   saveLyrics,
 } from '../lyricsTable';
 
 import { getLyricsForTrack, type LyricsData } from '../../../services/subsonicService';
-import { lyricsStore } from '../../lyricsStore';
+import { lyricsPrefetchGeneration, lyricsStore } from '../../lyricsStore';
 
 const handle = getDb();
 if (handle === null) throw new Error('test DB unavailable — the op-SQLite substitute failed to open');
@@ -69,6 +71,7 @@ beforeEach(() => {
   __setDbForTests(realDb);
   // ON DELETE CASCADE takes `lyric_lines` with it.
   realDb.runSync('DELETE FROM lyrics;');
+  realDb.runSync('DELETE FROM lyrics_absent;');
   lyricsStore.setState({ entries: {}, loading: {}, errors: {} });
 });
 
@@ -288,6 +291,15 @@ describe('clearing', () => {
     expect(countOf('lyric_lines')).toBe(0);
   });
 
+  it('clearAllLyrics also drops the "none found" markers', async () => {
+    await markLyricsAbsent(['song-none']);
+    expect(countOf('lyrics_absent')).toBe(1);
+
+    await clearAllLyrics();
+
+    expect(countOf('lyrics_absent')).toBe(0);
+  });
+
   it('lyricsStore.clearLyrics empties the table and the session cache', async () => {
     mockGetLyrics.mockResolvedValue(syncedLyrics(6));
     await lyricsStore.getState().fetchLyrics('song-1');
@@ -299,6 +311,70 @@ describe('clearing', () => {
     expect(lyricsStore.getState().entries).toEqual({});
     expect(countOf('lyrics')).toBe(0);
     expect(countOf('lyric_lines')).toBe(0);
+  });
+
+  it('lyricsStore.clearLyrics cancels the download prefetch and drops its markers', async () => {
+    await markLyricsAbsent(['song-none']);
+    const before = lyricsPrefetchGeneration();
+
+    await lyricsStore.getState().clearLyrics();
+
+    expect(lyricsPrefetchGeneration()).toBe(before + 1);
+    expect(countOf('lyrics_absent')).toBe(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  The download prefetch's skip filter and "none found" markers       */
+/* ------------------------------------------------------------------ */
+
+describe('markLyricsAbsent / lyricsSongIdsPresent', () => {
+  it('reports songs with stored lyrics and songs marked absent, nothing else', async () => {
+    await saveLyrics('has-lyrics', classicLyrics);
+    await markLyricsAbsent(['no-lyrics']);
+
+    const present = await lyricsSongIdsPresent(['has-lyrics', 'no-lyrics', 'never-asked']);
+
+    expect(present).toEqual(new Set(['has-lyrics', 'no-lyrics']));
+  });
+
+  it('a marker stores nothing the player reads', async () => {
+    await markLyricsAbsent(['no-lyrics']);
+
+    expect(await loadLyrics('no-lyrics')).toBeNull();
+    expect(countOf('lyrics')).toBe(0);
+    expect(await countLyricsBySynced()).toEqual({ synced: 0, unsynced: 0 });
+  });
+
+  it('marking again refreshes the timestamp instead of adding a row', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    await markLyricsAbsent(['song-1', 'song-2']);
+    now.mockReturnValue(2000);
+    await markLyricsAbsent(['song-1']);
+    now.mockRestore();
+
+    expect(
+      realDb.getAllSync('SELECT song_id, checked_at FROM lyrics_absent ORDER BY song_id;'),
+    ).toEqual([
+      { song_id: 'song-1', checked_at: 2000 },
+      { song_id: 'song-2', checked_at: 1000 },
+    ]);
+  });
+
+  it('reads past the per-query id chunk', async () => {
+    const ids = Array.from({ length: 1001 }, (_, i) => `song-${i}`);
+    await markLyricsAbsent([ids[0], ids[999], ids[1000]]);
+
+    expect(await lyricsSongIdsPresent(ids)).toEqual(new Set([ids[0], ids[999], ids[1000]]));
+  });
+
+  it('empty inputs read and write nothing', async () => {
+    const batch = jest.spyOn(realDb, 'runAtomicBatchAsync');
+    await markLyricsAbsent([]);
+    expect(batch).not.toHaveBeenCalled();
+    batch.mockRestore();
+
+    expect(await lyricsSongIdsPresent([])).toEqual(new Set());
   });
 });
 
@@ -316,6 +392,9 @@ describe('when the DB is unavailable', () => {
     await expect(clearAllLyrics()).resolves.toBeUndefined();
     expect(await countLyricsBySynced()).toEqual({ synced: 0, unsynced: 0 });
     expect(await listCachedLyrics()).toEqual([]);
+    await expect(markLyricsAbsent(['song-1'])).resolves.toBeUndefined();
+    // Null, not empty: the prefetch must not read "nothing stored" and ask for everything.
+    expect(await lyricsSongIdsPresent(['song-1'])).toBeNull();
   });
 
   it('swallows a query that throws', async () => {
@@ -334,6 +413,8 @@ describe('when the DB is unavailable', () => {
     await expect(clearAllLyrics()).resolves.toBeUndefined();
     expect(await countLyricsBySynced()).toEqual({ synced: 0, unsynced: 0 });
     expect(await listCachedLyrics()).toEqual([]);
+    await expect(markLyricsAbsent(['song-1'])).resolves.toBeUndefined();
+    expect(await lyricsSongIdsPresent(['song-1'])).toBeNull();
   });
 });
 

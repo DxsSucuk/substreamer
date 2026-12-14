@@ -21,7 +21,8 @@ import type { BatchCommand, InternalDb } from '../../store/persistence/db';
  *
  * Bookmarks, MBID corrections and scrobble exclusions are in `MODEL_TABLES` because
  * LOGOUT should drop them — that assumes you may be switching servers. A re-key is the
- * same server, so they are re-keyed instead.
+ * same server, so they are re-keyed instead. Lyrics are kept for the same reason: the sync
+ * does not refill them, and downloaded songs' lyrics are what offline playback shows.
  */
 const KEEP: ReadonlySet<string> = new Set([
   'queue_snapshots',
@@ -33,6 +34,9 @@ const KEEP: ReadonlySet<string> = new Set([
   'queue_snapshot_song_moods',
   'mbid_overrides',
   'scrobble_exclusions',
+  'lyrics',
+  'lyric_lines',
+  'lyrics_absent',
 ]);
 
 /** The tables this pass empties. */

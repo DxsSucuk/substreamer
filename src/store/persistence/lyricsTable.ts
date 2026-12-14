@@ -171,12 +171,67 @@ export async function listCachedLyrics(): Promise<CachedLyricsEntry[]> {
   }
 }
 
-/** Remove every row. The lines cascade with their parent. */
+/** Remove every row and every "none found" marker. The lines cascade with their parent. */
 export async function clearAllLyrics(): Promise<void> {
   const db = getDb();
   if (db === null) return;
   try {
-    await db.runAsync('DELETE FROM lyrics;');
+    await db.runAtomicBatchAsync([
+      ['DELETE FROM lyrics;', []],
+      ['DELETE FROM lyrics_absent;', []],
+    ]);
+  } catch {
+    /* dropped */
+  }
+}
+
+/** Ids per query; each appears twice in the UNION, so this stays well under SQLite's limit. */
+const ID_CHUNK = 400;
+
+/**
+ * The ids among `songIds` that have stored lyrics or a "none found" marker, which the
+ * download prefetch skips. Null when the tables cannot be read.
+ */
+export async function lyricsSongIdsPresent(
+  songIds: readonly string[],
+): Promise<Set<string> | null> {
+  const db = getDb();
+  if (db === null) return null;
+  const present = new Set<string>();
+  try {
+    for (let i = 0; i < songIds.length; i += ID_CHUNK) {
+      const chunk = songIds.slice(i, i + ID_CHUNK);
+      const marks = chunk.map(() => '?').join(', ');
+      // eslint-disable-next-line no-await-in-loop
+      const rows = await db.getAllAsync<{ song_id: string }>(
+        `SELECT song_id FROM lyrics WHERE song_id IN (${marks})
+         UNION SELECT song_id FROM lyrics_absent WHERE song_id IN (${marks});`,
+        [...chunk, ...chunk],
+      );
+      for (const row of rows) present.add(row.song_id);
+    }
+    return present;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Record that the server answered with no lyrics for these songs. Only the download
+ * prefetch reads the marker; the player still asks.
+ */
+export async function markLyricsAbsent(songIds: readonly string[]): Promise<void> {
+  const db = getDb();
+  if (db === null || songIds.length === 0) return;
+  const checkedAt = Date.now();
+  try {
+    await db.runAtomicBatchAsync(
+      songIds.map((songId): BatchCommand => [
+        `INSERT INTO lyrics_absent (song_id, checked_at) VALUES (?, ?)
+           ON CONFLICT(song_id) DO UPDATE SET checked_at = excluded.checked_at;`,
+        [songId, checkedAt],
+      ]),
+    );
   } catch {
     /* dropped */
   }
