@@ -4,8 +4,6 @@
 
 **Stream your music library on iOS and Android — free and open source.**
 
-<a href="https://apps.apple.com/us/app/substreamer/id1012991665"><img src="https://img.shields.io/badge/App_Store-0D96F6?style=for-the-badge&logo=app-store&logoColor=white" alt="Download on the App Store"></a>
-<a href="https://play.google.com/store/apps/details?id=com.ghenry22.substream2"><img src="https://img.shields.io/badge/Google_Play-414141?style=for-the-badge&logo=google-play&logoColor=white" alt="Get it on Google Play"></a>
 <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.ghenry22.substream2%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FDxsSucuk%2Fsubstreamer%22%2C%22author%22%3A%22DxsSucuk%22%2C%22name%22%3A%22substreamer%22%7D"><img src="https://img.shields.io/badge/Obtainium-673AB7?style=for-the-badge&logo=obtainium&logoColor=white" alt= "Get it on Obtainium"></a>
 
 [![Tests](https://github.com/ghenry22/substreamer/actions/workflows/tests.yml/badge.svg)](https://github.com/ghenry22/substreamer/actions/workflows/tests.yml)
