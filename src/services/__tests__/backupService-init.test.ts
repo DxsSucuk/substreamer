@@ -51,6 +51,13 @@ jest.mock('expo-gzip', () => ({
 
 jest.mock('../../store/persistence/kvStorage', () => require('../../store/persistence/__mocks__/kvStorage'));
 
+// backupService imports settingsBackup, whose module graph (playerService,
+// autoOfflineService) reaches netinfo, which has no native bridge under Jest.
+jest.mock('../settingsBackup', () => ({
+  collectSettingsSnapshot: () => ({ schema: 1, stores: {} }),
+  applySettingsSnapshot: jest.fn(async () => ({ applied: 0, skipped: 0 })),
+}));
+
 describe('backupService module init resilience', () => {
   it('imports cleanly when Directory.create throws at module-init time', () => {
     // The act of requiring the module triggers the top-level

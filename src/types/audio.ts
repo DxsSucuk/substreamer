@@ -16,7 +16,8 @@ export type StreamFormat = string;
  * Maximum bitrate in kbps for streaming or downloads.
  * `null` means no limit (server default / original quality).
  */
-export type MaxBitRate = 64 | 128 | 192 | 256 | 320 | null;
+export const MAX_BIT_RATES = [64, 128, 192, 256, 320, null] as const;
+export type MaxBitRate = (typeof MAX_BIT_RATES)[number];
 
 /**
  * The resolved format actually delivered to the player, captured at the

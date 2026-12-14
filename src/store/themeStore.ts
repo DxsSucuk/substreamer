@@ -5,7 +5,8 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 // hydration would reintroduce the startup white/wrong-mode flash.
 import { kvStorageSync as kvStorage } from './persistence';
 
-export type ThemePreference = 'light' | 'dark' | 'system';
+export const THEME_PREFERENCES = ['light', 'dark', 'system'] as const;
+export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 
 export const DEFAULT_PRIMARY_COLOR = '#1D9BF0';
 

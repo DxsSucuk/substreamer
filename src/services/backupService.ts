@@ -19,6 +19,7 @@ import {
   convertRestoredScrobbles,
 } from './navidromeReid/reidRestore';
 import { bookmarksStore } from '../store/bookmarksStore';
+import { applySettingsSnapshot, collectSettingsSnapshot } from './settingsBackup';
 
 import { type CompletedScrobble } from '../store/completedScrobbleStore';
 import { type MbidOverride } from '../store/mbidOverrideStore';
@@ -85,7 +86,12 @@ interface BackupMetaV6 {
   bookmarks: BackupDatasetMeta | null;
 }
 
-type BackupMeta = BackupMetaV3 | BackupMetaV4 | BackupMetaV5 | BackupMetaV6;
+interface BackupMetaV7 extends Omit<BackupMetaV6, 'version'> {
+  version: 7;
+  settings: BackupDatasetMeta | null;
+}
+
+type BackupMeta = BackupMetaV3 | BackupMetaV4 | BackupMetaV5 | BackupMetaV6 | BackupMetaV7;
 
 export interface BackupEntry {
   createdAt: string;
@@ -97,6 +103,9 @@ export interface BackupEntry {
   scrobbleExclusionSizeBytes: number;
   bookmarkCount: number;
   bookmarkSizeBytes: number;
+  /** v7+ — the backup carries a settings dataset. */
+  hasSettings: boolean;
+  settingsSizeBytes: number;
   stem: string;
   serverUrl: string | null;
   username: string | null;
@@ -122,6 +131,8 @@ export interface RestoreCounts {
   scrobbleExclusionSkipped: number;
   bookmarkCount: number;
   bookmarkSkipped: number;
+  /** Settings values written; 0 unless settings were asked for. */
+  settingsApplied: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -181,6 +192,10 @@ function bookmarksFileName(stem: string): string {
   return `${stem}.bookmarks.gz`;
 }
 
+function settingsFileName(stem: string): string {
+  return `${stem}.settings.gz`;
+}
+
 /**
  * Compress + write one dataset to backupDir under `filename`. Writes to a
  * `.tmp` sibling first, deletes any existing dest, then moves into place —
@@ -238,7 +253,14 @@ function serverUrlsMatch(a: string, b: string): boolean {
 /*  Create backup                                                      */
 /* ------------------------------------------------------------------ */
 
-export async function createBackup(): Promise<void> {
+/**
+ * Writes a backup and returns its stem. With `skipWithoutUserData` it writes nothing and
+ * returns null when only settings would be saved, so automatic backups of an empty
+ * install do not push older backups with real data out of the prune window.
+ */
+export async function createBackup(
+  opts: { skipWithoutUserData?: boolean } = {},
+): Promise<string | null> {
   initBackupDir();
 
   const { serverUrl, primaryServerUrl, username } = authStore.getState();
@@ -298,10 +320,19 @@ export async function createBackup(): Promise<void> {
     bookmarksMeta = await writeBackupDataset(bookmarksFileName(stem), bookmarks, bookmarkCount);
   }
 
-  if (!scrobblesMeta && !mbidMeta && !exclusionsMeta && !bookmarksMeta) return;
+  if (opts.skipWithoutUserData && !scrobblesMeta && !mbidMeta && !exclusionsMeta && !bookmarksMeta) {
+    return null;
+  }
 
-  const meta: BackupMetaV6 = {
-    version: 6,
+  const snapshot = collectSettingsSnapshot();
+  const settingsMeta = await writeBackupDataset(
+    settingsFileName(stem),
+    snapshot,
+    Object.keys(snapshot.stores).length,
+  );
+
+  const meta: BackupMetaV7 = {
+    version: 7,
     createdAt: new Date().toISOString(),
     serverUrl: identityUrl,
     username,
@@ -312,6 +343,7 @@ export async function createBackup(): Promise<void> {
     mbidOverrides: mbidMeta,
     scrobbleExclusions: exclusionsMeta,
     bookmarks: bookmarksMeta,
+    settings: settingsMeta,
   };
 
   const metaFile = new File(backupDir, metaFileName(stem));
@@ -319,6 +351,7 @@ export async function createBackup(): Promise<void> {
 
   const identityKey = makeBackupIdentityKey(identityUrl, username);
   backupStore.getState().setLastBackupTime(identityKey, Date.now());
+  return stem;
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,15 +380,19 @@ export async function listBackups(
       const raw = await metaFile.text();
       const meta: BackupMeta = JSON.parse(raw);
 
-      if (meta.version !== 3 && meta.version !== 4 && meta.version !== 5 && meta.version !== 6) continue;
+      if (
+        meta.version !== 3 && meta.version !== 4 && meta.version !== 5
+        && meta.version !== 6 && meta.version !== 7
+      ) continue;
 
       const stem = name.replace(/\.meta\.json$/, '');
 
       const hasScrobbles = meta.scrobbles && new File(backupDir, scrobblesFileName(stem)).exists;
       const hasMbid = meta.mbidOverrides && new File(backupDir, mbidFileName(stem)).exists;
       const hasExclusions = meta.scrobbleExclusions && new File(backupDir, exclusionsFileName(stem)).exists;
-      const hasBookmarks = (meta.version === 6) && meta.bookmarks && new File(backupDir, bookmarksFileName(stem)).exists;
-      if (!hasScrobbles && !hasMbid && !hasExclusions && !hasBookmarks) continue;
+      const hasBookmarks = 'bookmarks' in meta && meta.bookmarks && new File(backupDir, bookmarksFileName(stem)).exists;
+      const hasSettings = 'settings' in meta && !!meta.settings && new File(backupDir, settingsFileName(stem)).exists;
+      if (!hasScrobbles && !hasMbid && !hasExclusions && !hasBookmarks && !hasSettings) continue;
 
       all.push({
         createdAt: meta.createdAt,
@@ -365,14 +402,16 @@ export async function listBackups(
         mbidOverrideSizeBytes: meta.mbidOverrides?.sizeBytes ?? 0,
         scrobbleExclusionCount: meta.scrobbleExclusions?.itemCount ?? 0,
         scrobbleExclusionSizeBytes: meta.scrobbleExclusions?.sizeBytes ?? 0,
-        bookmarkCount: meta.version === 6 ? (meta.bookmarks?.itemCount ?? 0) : 0,
-        bookmarkSizeBytes: meta.version === 6 ? (meta.bookmarks?.sizeBytes ?? 0) : 0,
+        bookmarkCount: 'bookmarks' in meta ? (meta.bookmarks?.itemCount ?? 0) : 0,
+        bookmarkSizeBytes: 'bookmarks' in meta ? (meta.bookmarks?.sizeBytes ?? 0) : 0,
+        hasSettings,
+        settingsSizeBytes: 'settings' in meta ? (meta.settings?.sizeBytes ?? 0) : 0,
         stem,
-        serverUrl: meta.version === 4 || meta.version === 5 || meta.version === 6 ? meta.serverUrl : null,
-        username: meta.version === 4 || meta.version === 5 || meta.version === 6 ? meta.username : null,
-        deviceId: (meta.version === 5 || meta.version === 6) ? meta.deviceId : null,
-        deviceName: (meta.version === 5 || meta.version === 6) ? meta.deviceName : null,
-        deviceLabel: (meta.version === 5 || meta.version === 6) ? meta.deviceLabel : null,
+        serverUrl: 'serverUrl' in meta ? meta.serverUrl : null,
+        username: 'serverUrl' in meta ? meta.username : null,
+        deviceId: 'deviceId' in meta ? meta.deviceId : null,
+        deviceName: 'deviceId' in meta ? meta.deviceName : null,
+        deviceLabel: 'deviceId' in meta ? meta.deviceLabel : null,
       });
     } catch {
       continue;
@@ -414,6 +453,7 @@ export async function listBackups(
 export async function restoreBackup(
   entry: BackupEntry,
   mode: RestoreMode = 'replace',
+  opts: { settings?: boolean } = {},
 ): Promise<RestoreCounts> {
   let scrobbleCount = 0;
   let scrobbleSkipped = 0;
@@ -423,6 +463,7 @@ export async function restoreBackup(
   let scrobbleExclusionSkipped = 0;
   let bookmarkCount = 0;
   let bookmarkSkipped = 0;
+  let settingsApplied = 0;
 
   // A backup taken before the server's 0.64 upgrade carries the retired ids. On an install
   // the re-key has already converted, convert them on the way in; otherwise the pass's own
@@ -538,11 +579,25 @@ export async function restoreBackup(
     }
   }
 
+  // Settings last, and always per key whatever the mode: they are preferences, not records.
+  if (opts.settings && entry.hasSettings) {
+    const dataFile = new File(backupDir, settingsFileName(entry.stem));
+    if (!dataFile.exists) {
+      throw new Error('Settings backup data file not found');
+    }
+    const json = await decompressFromFile(dataFile.uri);
+    const { serverUrl, primaryServerUrl } = authStore.getState();
+    const currentUrl = primaryServerUrl ?? serverUrl;
+    const sameServer = !!entry.serverUrl && !!currentUrl && serverUrlsMatch(entry.serverUrl, currentUrl);
+    settingsApplied = (await applySettingsSnapshot(JSON.parse(json), { sameServer })).applied;
+  }
+
   return {
     scrobbleCount, scrobbleSkipped,
     mbidOverrideCount, mbidOverrideSkipped,
     scrobbleExclusionCount, scrobbleExclusionSkipped,
     bookmarkCount, bookmarkSkipped,
+    settingsApplied,
   };
 }
 
@@ -592,6 +647,7 @@ export async function pruneBackups(keep = MAX_BACKUPS): Promise<void> {
       mbidFileName(entry.stem),
       exclusionsFileName(entry.stem),
       bookmarksFileName(entry.stem),
+      settingsFileName(entry.stem),
     ];
     for (const name of filesToRemove) {
       try {
@@ -638,7 +694,7 @@ async function cleanUpOrphanedFiles(): Promise<void> {
     if (name.endsWith('.tmp')) continue;
     if (name.endsWith('.meta.json')) continue;
 
-    const stem = name.replace(/\.(scrobbles|mbid|exclusions|bookmarks)\.gz$/, '');
+    const stem = name.replace(/\.(scrobbles|mbid|exclusions|bookmarks|settings)\.gz$/, '');
     if (stem !== name && !metaStems.has(stem)) {
       try { new File(backupDir, name).delete(); } catch { /* best-effort */ }
     }
@@ -666,7 +722,7 @@ export async function runAutoBackupIfNeeded(): Promise<void> {
     const now = Date.now();
     if (lastBackupTime && now - lastBackupTime < AUTO_BACKUP_INTERVAL_MS) return;
 
-    await createBackup();
+    await createBackup({ skipWithoutUserData: true });
     await pruneBackups();
   } catch {
     /* Auto-backup is best-effort; don't crash the app on failure.

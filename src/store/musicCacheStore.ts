@@ -69,7 +69,8 @@ export type DownloadQueueDraft = Omit<
   'queueId' | 'status' | 'completedSongs' | 'addedAt' | 'queuePosition'
 >;
 
-export type MaxConcurrentDownloads = 1 | 3 | 5;
+export const MAX_CONCURRENT_DOWNLOADS = [1, 3, 5] as const;
+export type MaxConcurrentDownloads = (typeof MAX_CONCURRENT_DOWNLOADS)[number];
 
 /** Shape of the settings blob stored at `SETTINGS_KEY`. */
 interface MusicCacheSettings {

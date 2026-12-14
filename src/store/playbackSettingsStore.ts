@@ -60,7 +60,8 @@ function normalizeFormat(value: StreamFormat): StreamFormat {
 }
 
 /** Repeat mode: off → repeat queue → repeat single track. */
-export type RepeatModeSetting = 'off' | 'all' | 'one';
+export const REPEAT_MODES = ['off', 'all', 'one'] as const;
+export type RepeatModeSetting = (typeof REPEAT_MODES)[number];
 
 /** Supported playback speed multipliers. */
 export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
@@ -82,10 +83,12 @@ export const SKIP_INTERVALS = [5, 10, 15, 30, 45, 60] as const;
 export type SkipInterval = (typeof SKIP_INTERVALS)[number];
 
 /** Whether lock screen / notification remote shows skip-track or skip-interval. */
-export type RemoteControlMode = 'skip-track' | 'skip-interval';
+export const REMOTE_CONTROL_MODES = ['skip-track', 'skip-interval'] as const;
+export type RemoteControlMode = (typeof REMOTE_CONTROL_MODES)[number];
 
 /** Whether artist play/shuffle buttons use top songs or all songs across all albums. */
-export type ArtistPlayMode = 'topSongs' | 'allSongs';
+export const ARTIST_PLAY_MODES = ['topSongs', 'allSongs'] as const;
+export type ArtistPlayMode = (typeof ARTIST_PLAY_MODES)[number];
 
 /** Track-count options for the RNQP lookahead cache (tracks prefetched ahead).
  *  `1` is for metered or tight-storage setups: still gapless into the next track,

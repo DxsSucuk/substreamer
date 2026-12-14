@@ -140,6 +140,8 @@ import {
   resetEqualizer,
   saveEqualizerPreset,
   deleteEqualizerPreset,
+  applyPlayerSettings,
+  hasEqualizerPreset,
 } from '../playerService';
 import { equalizerSettingsStore, EQ_CUSTOM_PRESET_LABEL } from '../../store/equalizerSettingsStore';
 
@@ -1036,5 +1038,44 @@ describe('equalizer wrappers', () => {
     expect(equalizerSettingsStore.getState().presetName).toBe('Mine');
     await deleteEqualizerPreset('Mine');
     expect(mockEq.deleteCustomPreset).toHaveBeenCalledWith('Mine');
+  });
+});
+
+describe('applyPlayerSettings', () => {
+  it('pushes every setting to the engine in the boot order', async () => {
+    playbackSettingsStore.setState({ playbackRate: 1.5, pitchCorrection: 'music', replayGainMode: 'album' });
+    equalizerSettingsStore.setState({ enabled: true, gains: new Array(10).fill(2) });
+
+    await applyPlayerSettings();
+
+    const steps = [
+      mockTP.setRemoteControls,
+      mockTP.setRepeatMode,
+      mockTP.setPlaybackSpeed,
+      mockTP.setPitchCorrectionMode,
+      mockTP.setLookaheadCache,
+      mockTP.setPlaybackMode,
+      mockEq.setAllBandGains,
+      mockEq.setEnabled,
+      mockTP.setReplayGainMode,
+    ];
+    const order = steps.map((fn) => fn.mock.invocationCallOrder[0]);
+    expect(order.every((n) => typeof n === 'number')).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(mockTP.setPlaybackSpeed).toHaveBeenCalledWith(1.5);
+    expect(mockTP.setPitchCorrectionMode).toHaveBeenCalledWith('music');
+    expect(mockEq.setAllBandGains).toHaveBeenCalledWith(new Array(10).fill(2));
+    expect(mockEq.setEnabled).toHaveBeenCalledWith(true);
+    expect(mockTP.setReplayGainMode).toHaveBeenCalledWith('album');
+  });
+});
+
+describe('hasEqualizerPreset', () => {
+  it('finds built-in and custom presets by name', async () => {
+    await saveEqualizerPreset('Mine');
+    expect(hasEqualizerPreset('Rock')).toBe(true);
+    expect(hasEqualizerPreset('Mine')).toBe(true);
+    expect(hasEqualizerPreset('Gone Preset')).toBe(false);
+    await deleteEqualizerPreset('Mine');
   });
 });

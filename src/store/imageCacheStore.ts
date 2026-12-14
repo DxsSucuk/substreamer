@@ -19,7 +19,8 @@ import { hydrateImageCacheAggregatesAsync } from './persistence/imageCacheTable'
 // the aggregates hydrate via async SQL (see hydrateFromDbAsync).
 import { kvStorageSync as kvStorage } from './persistence';
 
-export type MaxConcurrentImageDownloads = 1 | 3 | 5 | 10;
+export const MAX_CONCURRENT_IMAGE_DOWNLOADS = [1, 3, 5, 10] as const;
+export type MaxConcurrentImageDownloads = (typeof MAX_CONCURRENT_IMAGE_DOWNLOADS)[number];
 
 const SETTINGS_KEY = 'substreamer-image-cache-settings';
 

@@ -3,7 +3,8 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { kvStorage } from './persistence';
 
-type AutoOfflineMode = 'home-wifi' | 'wifi-only';
+export const AUTO_OFFLINE_MODES = ['home-wifi', 'wifi-only'] as const;
+type AutoOfflineMode = (typeof AUTO_OFFLINE_MODES)[number];
 
 interface AutoOfflineState {
   enabled: boolean;
