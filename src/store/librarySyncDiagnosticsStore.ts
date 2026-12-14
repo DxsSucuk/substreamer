@@ -26,7 +26,7 @@ export const librarySyncDiagnosticsStore = create<LibrarySyncDiagnosticsState>()
     const flagFile = new File(Paths.document, FLAG_FILE_NAME);
     try {
       if (enabled) {
-        flagFile.write('');
+        await flagFile.write('');
       } else {
         // Flush first: turning logging off should keep what was already captured.
         await flushLibrarySyncLog();

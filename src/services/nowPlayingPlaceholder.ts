@@ -13,7 +13,8 @@ const FILE_NAME = 'nowplaying-placeholder.jpg';
 export function ensureNowPlayingPlaceholderUri(): string | undefined {
   try {
     const file = new File(Paths.document, FILE_NAME);
-    if (!file.exists) file.write(NOWPLAYING_PLACEHOLDER_JPEG_BASE64, { encoding: 'base64' });
+    // Sync: the returned uri must name an existing file the moment this returns.
+    if (!file.exists) file.writeSync(NOWPLAYING_PLACEHOLDER_JPEG_BASE64, { encoding: 'base64' });
     return file.uri;
   } catch {
     return undefined;

@@ -23,6 +23,9 @@ const mockFileDeleteCalls = new Set<string>();
 // When non-null, MockDirectory.create() throws this Error. Used to exercise
 // the catch handler in initImageCache (Fix 3 — module-scope crash hardening).
 let mockDirCreateError: Error | null = null;
+// When non-null, File.write() delegates to this (receiving the File), so a
+// test can control when the write settles.
+let mockFileWriteImpl: ((file: any) => unknown) | null = null;
 
 jest.mock('expo-file-system', () => {
   class MockFile {
@@ -40,7 +43,7 @@ jest.mock('expo-file-system', () => {
     }
     get exists() { return mockFileExistsMap.get(this._name) ?? false; }
     get size() { return mockFileSizeMap.get(this._name) ?? 100; }
-    write = jest.fn();
+    write = jest.fn(() => mockFileWriteImpl?.(this));
     delete = jest.fn(() => {
       mockFileDeleteCalls.add(this._name);
       mockFileExistsMap.delete(this._name);
@@ -1018,6 +1021,34 @@ describe('downloadSourceImage — dest.exists before rename (line 399)', () => {
     await ensureCached(id);
 
     expect(mockFetch).toHaveBeenCalled();
+    expect(mockUpsertCachedImage).toHaveBeenCalled();
+  });
+});
+
+describe('downloadSourceImage — tmp write settles before the move', () => {
+  afterEach(() => {
+    mockFileWriteImpl = null;
+  });
+
+  it('does not move the tmp file until its write has resolved', async () => {
+    const movesWhenWriteResolved: number[] = [];
+    mockFileWriteImpl = (file) =>
+      new Promise<void>((resolve) => {
+        setTimeout(() => {
+          movesWhenWriteResolved.push(file.move.mock.calls.length);
+          resolve();
+        }, 0);
+      });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      headers: { get: () => 'image/jpeg' },
+      arrayBuffer: () => Promise.resolve(jpegBuffer(512)),
+    });
+
+    await ensureCached('write-before-move');
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(movesWhenWriteResolved).toEqual([0]);
     expect(mockUpsertCachedImage).toHaveBeenCalled();
   });
 });

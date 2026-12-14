@@ -37,12 +37,13 @@ export function logVoiceSearch(message: string): void {
           try { oldLog.delete(); } catch { /* best-effort */ }
         }
         try {
-          logFile.write(existing);
-          logFile.move(oldLog);
+          await logFile.write(existing);
+          // move() repoints the File it is called on; keep logFile on the active path.
+          await new File(Paths.document, VOICE_SEARCH_DIAG_LOG_FILE).move(oldLog);
         } catch { /* best-effort: rotation failure just clears existing */ }
         existing = '';
       }
-      logFile.write(existing + line);
+      await logFile.write(existing + line);
     } catch { /* best-effort: disk full or permission denied is non-critical */ }
   });
 }

@@ -1,4 +1,5 @@
 const mockFileInstances = new Map<string, { exists: boolean; size: number | null; deleted: boolean }>();
+let mockWriteError: Error | null = null;
 
 jest.mock('expo-file-system', () => {
   class MockFile {
@@ -13,7 +14,8 @@ jest.mock('expo-file-system', () => {
       const entry = mockFileInstances.get(this._name);
       return entry?.exists ? entry.size : null;
     }
-    write(_content: string) {
+    async write(_content: string) {
+      if (mockWriteError) throw mockWriteError;
       mockFileInstances.set(this._name, { exists: true, size: 0, deleted: false });
     }
     delete() {
@@ -38,6 +40,7 @@ import { audioDiagnosticsStore } from '../audioDiagnosticsStore';
 
 beforeEach(() => {
   mockFileInstances.clear();
+  mockWriteError = null;
   audioDiagnosticsStore.setState({ enabled: false, logFileSize: null });
 });
 
@@ -67,6 +70,20 @@ describe('audioDiagnosticsStore', () => {
     it('handles disabling when flag file does not exist', async () => {
       await audioDiagnosticsStore.getState().setEnabled(false);
       expect(audioDiagnosticsStore.getState().enabled).toBe(false);
+    });
+
+    it('stays disabled, without an unhandled rejection, when the flag write fails', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      mockWriteError = new Error('disk full');
+
+      await audioDiagnosticsStore.getState().setEnabled(true);
+      await new Promise((r) => setTimeout(r, 0));
+      process.off('unhandledRejection', onUnhandled);
+
+      expect(audioDiagnosticsStore.getState().enabled).toBe(false);
+      expect(unhandled).toEqual([]);
     });
 
     it('is idempotent when enabling twice', async () => {

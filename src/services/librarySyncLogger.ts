@@ -115,10 +115,11 @@ export function flushLibrarySyncLog(): Promise<void> {
         if (oldLog.exists) {
           try { oldLog.delete(); } catch { /* best-effort */ }
         }
-        try { logFile.move(oldLog); } catch { /* best-effort */ }
+        // move() repoints the File it is called on; keep logFile on the active path.
+        try { await new File(Paths.document, LIBRARY_SYNC_DIAG_LOG_FILE).move(oldLog); } catch { /* best-effort */ }
       }
       if (!logFile.exists) logFile.create({ intermediates: true });
-      logFile.write(pending, { append: true });
+      await logFile.write(pending, { append: true });
     } catch { /* best-effort: disk full or permission denied is non-critical */ }
   });
   return writeQueue;

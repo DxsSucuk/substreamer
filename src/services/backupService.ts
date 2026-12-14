@@ -963,7 +963,7 @@ export async function migrateV4BackupMetas(
         scrobbleExclusions: meta.scrobbleExclusions,
       };
 
-      metaFile.write(JSON.stringify(upgraded));
+      await metaFile.write(JSON.stringify(upgraded));
       migrated++;
     } catch {
       continue;
@@ -1016,7 +1016,7 @@ export async function migrateV3BackupMetas(
         scrobbleExclusions: meta.scrobbleExclusions,
       };
 
-      metaFile.write(JSON.stringify(upgraded));
+      await metaFile.write(JSON.stringify(upgraded));
       migrated++;
     } catch {
       continue;

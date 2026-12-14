@@ -1,4 +1,8 @@
-const mockFileState = { exists: false, writes: [] as Array<{ content: string; encoding?: string }> };
+const mockFileState = {
+  exists: false,
+  writes: [] as Array<{ content: string; encoding?: string }>,
+  writeError: null as Error | null,
+};
 
 jest.mock('expo-file-system', () => {
   class MockFile {
@@ -12,7 +16,9 @@ jest.mock('expo-file-system', () => {
     get uri() {
       return `file:///doc/${this._name}`;
     }
-    write(content: string, opts?: { encoding?: string }) {
+    // Only writeSync is modelled: the uri is returned at once, so the file must already exist.
+    writeSync(content: string, opts?: { encoding?: string }) {
+      if (mockFileState.writeError) throw mockFileState.writeError;
       mockFileState.writes.push({ content, encoding: opts?.encoding });
       mockFileState.exists = true;
     }
@@ -29,6 +35,7 @@ import { ensureNowPlayingPlaceholderUri } from '../nowPlayingPlaceholder';
 beforeEach(() => {
   mockFileState.exists = false;
   mockFileState.writes = [];
+  mockFileState.writeError = null;
 });
 
 describe('ensureNowPlayingPlaceholderUri', () => {
@@ -42,5 +49,10 @@ describe('ensureNowPlayingPlaceholderUri', () => {
     mockFileState.exists = true;
     ensureNowPlayingPlaceholderUri();
     expect(mockFileState.writes).toEqual([]);
+  });
+
+  it('returns undefined when the write fails, so RNQP uses its own placeholder', () => {
+    mockFileState.writeError = new Error('disk full');
+    expect(ensureNowPlayingPlaceholderUri()).toBeUndefined();
   });
 });

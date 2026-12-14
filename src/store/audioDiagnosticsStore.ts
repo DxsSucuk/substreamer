@@ -21,7 +21,7 @@ export const audioDiagnosticsStore = create<AudioDiagnosticsState>()((set) => ({
     const flagFile = new File(Paths.document, FLAG_FILE_NAME);
     try {
       if (enabled) {
-        flagFile.write('');
+        await flagFile.write('');
       } else {
         if (flagFile.exists) flagFile.delete();
       }

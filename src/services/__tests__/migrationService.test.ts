@@ -333,6 +333,19 @@ describe('runMigrations', () => {
     expect(newVersion).toBe(999);
   });
 
+  it('survives a rejected log write without leaking the rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    mockFileWrite.mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(runMigrations(999)).resolves.toBe(999);
+    await new Promise((r) => setTimeout(r, 0));
+    process.off('unhandledRejection', onUnhandled);
+
+    expect(unhandled).toEqual([]);
+  });
+
   it('writes a log file even when no tasks are pending', async () => {
     await runMigrations(999);
     expect(mockFileWrite).toHaveBeenCalledTimes(1);
@@ -1482,9 +1495,17 @@ describe('Task 14 – Move music cache to per-row SQLite tables and album-rooted
       mockDirCreate.mockImplementation((uri: string) => { createdDirs.add(uri); });
 
       const movedTargets = new Set<string>();
-      mockFileMove.mockImplementation((_src: string, target: string) => {
-        movedTargets.add(target);
-      });
+      const events: string[] = [];
+      // Async like the real API, settling a macrotask later.
+      mockFileMove.mockImplementation((_src: string, target: string) =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            movedTargets.add(target);
+            events.push('move settled');
+            resolve();
+          }, 0);
+        }));
+      mockDirDelete.mockImplementation(() => { events.push('stale dir deleted'); });
       mockFileExistsForUri = (uri) => {
         if (movedTargets.has(uri)) return true;
         // Source lives under v1 playlist dir.
@@ -1502,8 +1523,9 @@ describe('Task 14 – Move music cache to per-row SQLite tables and album-rooted
       const [[src, dst]] = mockFileMove.mock.calls;
       expect(src).toBe(`${cacheRoot}/P/s1.mp3`);
       expect(dst).toBe(`${cacheRoot}/album-A/s1.mp3`);
-      // The playlist directory P is not a valid album_id — swept.
-      expect(mockDirDelete).toHaveBeenCalled();
+      // The playlist directory P is not a valid album_id — swept, but only after
+      // the file it held has moved out.
+      expect(events).toEqual(['move settled', 'stale dir deleted']);
 
       const logContent = mockFileWrite.mock.calls[0][0] as string;
       expect(logContent).toContain(

@@ -56,7 +56,8 @@ export function appendReidLog(
       ...detail.map((d) => `  ${d}`),
       '',
     ];
-    new File(Paths.document, LOG_FILE_NAME).write(`${lines.join('\n')}\n`, { append: true });
+    // Sync: this function is synchronous, so the section must be on disk when it returns.
+    new File(Paths.document, LOG_FILE_NAME).writeSync(`${lines.join('\n')}\n`, { append: true });
   } catch {
     /* the pass matters more than its record of itself */
   }

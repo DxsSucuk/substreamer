@@ -2,6 +2,9 @@ const mockFileInstances = new Map<string, { exists: boolean; content: string; de
 const mockCompressToFile = jest.fn();
 const mockDecompressFromFile = jest.fn();
 const mockListDirectoryAsync = jest.fn();
+// When non-null, File.write() hands its commit to this, so a test can make the
+// write settle late or reject.
+let mockWriteImpl: ((commit: () => void) => Promise<void>) | null = null;
 
 jest.mock('expo-file-system', () => {
   class MockFile {
@@ -15,7 +18,9 @@ jest.mock('expo-file-system', () => {
       return mockFileInstances.get(this._name)?.exists ?? false;
     }
     write(content: string) {
-      mockFileInstances.set(this._name, { exists: true, content, deleted: false });
+      const commit = () => mockFileInstances.set(this._name, { exists: true, content, deleted: false });
+      if (mockWriteImpl) return mockWriteImpl(commit);
+      commit();
     }
     delete() {
       const entry = mockFileInstances.get(this._name);
@@ -205,8 +210,20 @@ function makeV3Meta(overrides: Record<string, any> = {}) {
   });
 }
 
+const writeLate = (commit: () => void) =>
+  new Promise<void>((resolve) => {
+    setTimeout(() => {
+      commit();
+      resolve();
+    }, 0);
+  });
+
+let unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+
 beforeEach(() => {
   mockFileInstances.clear();
+  mockWriteImpl = null;
   mockCompressToFile.mockReset();
   mockDecompressFromFile.mockReset();
   mockListDirectoryAsync.mockReset();
@@ -1012,6 +1029,34 @@ describe('migrateV3BackupMetas', () => {
     const v4Unchanged = JSON.parse(mockFileInstances.get('backup-v4.meta.json')!.content);
     expect(v4Unchanged.version).toBe(4);
   });
+
+  describe('when the write is asynchronous', () => {
+    beforeEach(() => {
+      unhandled = [];
+      process.on('unhandledRejection', onUnhandled);
+      mockListDirectoryAsync.mockResolvedValue(['backup-old.meta.json']);
+      mockFileInstances.set('backup-old.meta.json', { exists: true, content: makeV3Meta(), deleted: false });
+    });
+    afterEach(() => { process.off('unhandledRejection', onUnhandled); });
+
+    it('has written the upgraded meta by the time it resolves', async () => {
+      mockWriteImpl = writeLate;
+
+      await migrateV3BackupMetas(TEST_SERVER, TEST_USER);
+
+      expect(JSON.parse(mockFileInstances.get('backup-old.meta.json')!.content).version).toBe(4);
+    });
+
+    it('does not count, or leak, a rejected write', async () => {
+      mockWriteImpl = () => Promise.reject(new Error('disk full'));
+
+      await expect(migrateV3BackupMetas(TEST_SERVER, TEST_USER)).resolves.toBe(0);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(unhandled).toEqual([]);
+      expect(JSON.parse(mockFileInstances.get('backup-old.meta.json')!.content).version).toBe(3);
+    });
+  });
 });
 
 describe('createBackup edge cases', () => {
@@ -1148,6 +1193,36 @@ describe('migrateV4BackupMetas', () => {
     mockListDirectoryAsync.mockResolvedValue(['garbage.meta.json']);
 
     await expect(migrateV4BackupMetas('id', null, 'label')).resolves.toBe(0);
+  });
+
+  describe('when the write is asynchronous', () => {
+    beforeEach(() => {
+      unhandled = [];
+      process.on('unhandledRejection', onUnhandled);
+      mockListDirectoryAsync.mockResolvedValue(['backup-2025.meta.json']);
+      mockFileInstances.set('backup-2025.meta.json', {
+        exists: true, content: makeV4Meta(), deleted: false,
+      });
+    });
+    afterEach(() => { process.off('unhandledRejection', onUnhandled); });
+
+    it('has written the upgraded meta by the time it resolves', async () => {
+      mockWriteImpl = writeLate;
+
+      await migrateV4BackupMetas('id', null, 'label');
+
+      expect(JSON.parse(mockFileInstances.get('backup-2025.meta.json')!.content).version).toBe(5);
+    });
+
+    it('does not count, or leak, a rejected write', async () => {
+      mockWriteImpl = () => Promise.reject(new Error('disk full'));
+
+      await expect(migrateV4BackupMetas('id', null, 'label')).resolves.toBe(0);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(unhandled).toEqual([]);
+      expect(JSON.parse(mockFileInstances.get('backup-2025.meta.json')!.content).version).toBe(4);
+    });
   });
 });
 

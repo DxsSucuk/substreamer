@@ -511,7 +511,7 @@ async function migrateMusicCacheFromBlob(
         if (sources.length > 0) {
           const [first, ...rest] = sources;
           try {
-            first.move(targetFile);
+            await first.move(targetFile);
             movedCount++;
           } catch {
             /* best-effort move — reconciliation heals on next launch. */
@@ -2352,7 +2352,7 @@ export async function runMigrations(
 
   try {
     const logFile = new File(Paths.document, 'migration-log.txt');
-    logFile.write(lines.join('\n'));
+    await logFile.write(lines.join('\n'));
   } catch {
     /* Non-critical: failing to write the migration log must not
        fail the migration run itself. */
