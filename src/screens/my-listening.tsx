@@ -2,7 +2,7 @@ import Ionicons from "@react-native-vector-icons/ionicons/static";
 import { useRouter } from 'expo-router';
 import { HeaderHeightContext } from "expo-router/react-navigation";
 import i18next from 'i18next';
-import { useCallback, useContext, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -20,12 +20,15 @@ import { usePeriodAggregates, usePlaybackAnalytics, type TimePeriod } from '../h
 import { useRefreshControlKey } from '../hooks/useRefreshControlKey';
 import { useTheme } from '../hooks/useTheme';
 import { useTransitionComplete } from '../hooks/useTransitionComplete';
+import { listDownloadedArtists } from '../db/repository/cachedArtists';
 import { playTrack } from '../services/playerService';
 import { type Child } from '../services/subsonicService';
 import { completedScrobbleStore } from '../store/completedScrobbleStore';
 import { layoutPreferencesStore } from '../store/layoutPreferencesStore';
+import { musicCacheStore } from '../store/musicCacheStore';
 import { offlineModeStore } from '../store/offlineModeStore';
 import { pendingScrobbleStore } from '../store/pendingScrobbleStore';
+import { getDb } from '../store/persistence/db';
 import { fireAndForget } from '../utils/fireAndForget';
 import { getDateTimeFormat } from '../utils/intl';
 import { getArtistInitials, minDelay, timeAgo } from '../utils/stringHelpers';
@@ -145,6 +148,24 @@ export function MyListeningScreen() {
   const { aggregates: periodAggregates, refresh: refreshPeriod } = usePeriodAggregates(period);
   const dateFormat = layoutPreferencesStore((s) => s.dateFormat);
   const offlineMode = offlineModeStore((s) => s.offlineMode);
+  const includePartial = layoutPreferencesStore((s) => s.includePartialInDownloadedFilter);
+  // `revision` is the download tables' change signal: SQL has no Zustand subscription.
+  const revision = musicCacheStore((s) => s.revision);
+
+  // Offline, an artist opens only when it is a downloaded artist: its page shows downloads.
+  const [downloadedArtistIds, setDownloadedArtistIds] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!offlineMode) return;
+    let alive = true;
+    void (async () => {
+      const db = getDb();
+      const rows = db ? await listDownloadedArtists(db, includePartial) : [];
+      if (alive) setDownloadedArtistIds(new Set(rows.map((r) => r.id)));
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [offlineMode, includePartial, revision]);
 
   const analytics = usePlaybackAnalytics(period, periodAggregates, allTimeAggregates, pendingScrobbles);
 
@@ -162,8 +183,8 @@ export function MyListeningScreen() {
     setRefreshing(false);
   }, [refreshPeriod]);
 
-  // Tap handlers for the various item rows. All return `undefined` when
-  // offline so callers can pass the value straight through to TopItemRow's
+  // Tap handlers for the various item rows. They return `undefined` when offline (artists:
+  // unless downloaded) so callers can pass the value straight through to TopItemRow's
   // `onPress`, which collapses to a non-interactive View when omitted.
   const onPlaySong = useCallback(
     (song: Child) => {
@@ -183,10 +204,10 @@ export function MyListeningScreen() {
 
   const onOpenArtist = useCallback(
     (artistId: string | undefined) => {
-      if (offlineMode || !artistId) return undefined;
+      if (!artistId || (offlineMode && !downloadedArtistIds.has(artistId))) return undefined;
       return () => router.push(`/artist/${artistId}`);
     },
-    [offlineMode, router],
+    [offlineMode, downloadedArtistIds, router],
   );
 
   if (!transitionComplete) {

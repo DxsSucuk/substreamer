@@ -13,6 +13,7 @@ import {
   captureCachedArtists,
   getCachedArtistBio,
   getDownloadedArtistBase,
+  downloadedSongIdsAmong,
   getDownloadedArtistSongs,
   isDownloadedArtist,
   listDownloadedArtists,
@@ -206,6 +207,25 @@ describe('display fields', () => {
     expect(base?.artist).toMatchObject({ id: 'arLib', name: 'Zed Library', coverArt: 'ar-lib' });
   });
 
+  it('takes the library album count, else counts the gated downloaded albums', async () => {
+    seedItem('l1', 'album', [{ id: 's1', artistId: 'arLib' }]);
+    seedAlbumMeta('l1', 'arLib', 'Lib');
+    await upsertArtists(db(), [libArtist('arLib', 'Lib', { albumCount: 7 })]);
+    seedItem('c1', 'album', [{ id: 's2', artistId: 'arCap' }]);
+    seedAlbumMeta('c1', 'arCap', 'Cap');
+    seedItem('c2', 'album', [{ id: 's3', artistId: 'arCap' }], 4); // partial
+    seedAlbumMeta('c2', 'arCap', 'Cap');
+    seedItem('pl1', 'playlist', [{ id: 's4', artistId: 'arSong' }]);
+    seedCachedArtist('arCap', 'Cap');
+    seedCachedArtist('arSong', 'Song');
+
+    const counts = async (includePartial: boolean) =>
+      (await listDownloadedArtists(db(), includePartial)).map((r) => [r.id, r.album_count]);
+    expect(await counts(false)).toEqual([['arCap', 1], ['arLib', 7], ['arSong', 0]]);
+    expect(await counts(true)).toEqual([['arCap', 2], ['arLib', 7], ['arSong', 0]]);
+    expect((await getDownloadedArtistBase(db(), 'arCap', true))?.artist.albumCount).toBe(2);
+  });
+
   it('hides an artist in the set whose name resolves nowhere', async () => {
     seedItem('pl1', 'playlist', [{ id: 's1', artistId: 'arNone' }]);
 
@@ -258,6 +278,26 @@ describe('display fields', () => {
     expect(await getCachedArtistBio(db(), 'ar1')).toBe('Born somewhere.');
     expect(await getCachedArtistBio(db(), 'ar2')).toBeNull();
     expect(await getCachedArtistBio(db(), 'missing')).toBeNull();
+  });
+});
+
+describe('downloadedSongIdsAmong', () => {
+  it('keeps the ids that are downloaded songs counting toward the set', async () => {
+    seedItem('full', 'album', [{ id: 'f1' }]);
+    seedItem('part', 'album', [{ id: 'p1' }, { id: 'p2' }], 3);
+    seedItem('song:p2', 'song', [{ id: 'p2' }]); // also held by a non-album item
+
+    const among = async (includePartial: boolean) =>
+      [...(await downloadedSongIdsAmong(db(), ['f1', 'p1', 'p2', 'nope'], includePartial))].sort();
+    expect(await among(false)).toEqual(['f1', 'p2']);
+    expect(await among(true)).toEqual(['f1', 'p1', 'p2']);
+  });
+
+  it('answers an empty list without a query', async () => {
+    const spy = jest.spyOn(db(), 'getAllAsync');
+    expect((await downloadedSongIdsAmong(db(), [], true)).size).toBe(0);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
   });
 });
 

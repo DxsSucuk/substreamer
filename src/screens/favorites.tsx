@@ -149,7 +149,7 @@ export function FavoritesScreen() {
       layout: current.layout,
       onToggle: current.toggle,
     });
-    store.setHideDownloaded(activeSegment === 'artists');
+    store.setHideDownloaded(false);
     store.setHideFavorites(false);
     store.setDownloadButtonConfig(null);
   }, [
@@ -352,8 +352,7 @@ export function FavoritesScreen() {
             onRefresh={handleRefresh}
             refreshing={refreshing}
             // Same rule as the songs segment: with the Downloaded chip on, an empty list
-            // means the filter emptied it, not that nothing is starred. (Artists take no
-            // filter copy — Downloaded replaces that segment outright, below.)
+            // means the filter emptied it, not that nothing is starred.
             emptyMessage={downloadedOnly ? t('noMatchesForFilters') : t('noFavoriteAlbumsYet')}
             emptySubtitle={downloadedOnly ? t('tryAdjustingFilters') : t('starAlbumsHint')}
             emptyIcon="heart-outline"
@@ -361,31 +360,20 @@ export function FavoritesScreen() {
           />
         )}
         {activeSegment === 'artists' && (
-          // See `library.tsx` — artists aren't downloadable, so the Downloaded
-          // filter hides them; only the copy depends on `offlineMode`.
-          downloadedOnly ? (
-            <View style={[styles.emptyContainer, { paddingTop: contentInsetTop }]}>
-              <EmptyState
-                icon={offlineMode ? 'cloud-offline-outline' : 'cloud-download-outline'}
-                title={offlineMode ? t('notAvailableOffline') : t('artistsNotDownloadable')}
-                subtitle={
-                  offlineMode ? t('artistsNotAvailableOffline') : t('artistsNotDownloadableHint')
-                }
-              />
-            </View>
-          ) : (
-            <StarredArtistList
-              layout={favArtistLayout}
-              loading={loading}
-              error={error}
-              onRefresh={handleRefresh}
-              refreshing={refreshing}
-              emptyMessage={t('noFavoriteArtistsYet')}
-              emptySubtitle={t('starArtistsHint')}
-              emptyIcon="heart-outline"
-              contentInsetTop={contentInsetTop}
-            />
-          )
+          <StarredArtistList
+            layout={favArtistLayout}
+            downloadedOnly={downloadedOnly}
+            includePartial={includePartial}
+            loading={loading}
+            error={error}
+            onRefresh={handleRefresh}
+            refreshing={refreshing}
+            // Same rule as the albums segment.
+            emptyMessage={downloadedOnly ? t('noMatchesForFilters') : t('noFavoriteArtistsYet')}
+            emptySubtitle={downloadedOnly ? t('tryAdjustingFilters') : t('starArtistsHint')}
+            emptyIcon="heart-outline"
+            contentInsetTop={contentInsetTop}
+          />
         )}
       </View>
       <View style={[styles.segmentOverlay, { top: headerHeight }]}>

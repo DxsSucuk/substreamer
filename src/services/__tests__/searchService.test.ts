@@ -19,6 +19,8 @@ import { connectivityStore } from '../../store/connectivityStore';
 import { getDb } from '../../store/persistence/db';
 import { ensureNormalizedSchema } from '../../db/createNormalizedTables';
 import { upsertAlbums } from '../../db/repository/albums';
+import { upsertArtists } from '../../db/repository/artists';
+import { layoutPreferencesStore } from '../../store/layoutPreferencesStore';
 import { upsertPlaylists } from '../../db/repository/playlists';
 import { hasLocalCorpus, searchAlbums, searchArtists, searchSongs } from '../../db/repository/search';
 import {
@@ -130,7 +132,10 @@ beforeAll(() => ensureNormalizedSchema(db()));
 beforeEach(() => {
   jest.clearAllMocks();
   resetStores();
-  for (const t of ['albums', 'playlists', 'songs', 'artists']) db().runSync(`DELETE FROM ${t}`);
+  for (const t of ['albums', 'playlists', 'songs', 'artists', 'cached_albums', 'cached_items']) {
+    db().runSync(`DELETE FROM ${t}`);
+  }
+  layoutPreferencesStore.setState({ includePartialInDownloadedFilter: false });
   // Auto-mocked candidate fns default to undefined; give them empty resolutions so
   // the ranking maps run. Individual tests override.
   mockSearchSongs.mockResolvedValue([]);
@@ -350,8 +355,55 @@ describe('performOfflineSearch', () => {
     expect((await performOfflineSearch('zephyr', wipeRows)).songs).toEqual([]);
   });
 
-  it('always returns empty artists array', async () => {
-    expect((await performOfflineSearch('anything')).artists).toEqual([]);
+  describe('artists', () => {
+    /** A downloaded album item by `artistId`; with `expected` above zero it is partial. */
+    const seedDownloadedAlbum = (itemId: string, artistId: string, expected = 0): void => {
+      db().runSync(
+        'INSERT INTO cached_items (item_id, type, name, expected_song_count, last_sync_at, ' +
+          'downloaded_at) VALUES (?, ?, ?, ?, 0, 0)',
+        [itemId, 'album', itemId, expected],
+      );
+      db().runSync('INSERT INTO cached_albums (item_id, artist_id) VALUES (?, ?)', [
+        itemId,
+        artistId,
+      ]);
+    };
+
+    beforeEach(async () => {
+      await upsertArtists(db(), [
+        { id: 'pj', name: 'Pearl Jam', albumCount: 1 },
+        { id: 'pjh', name: 'PJ Harvey', albumCount: 1 },
+        { id: 'pearls', name: 'Pearls Before Swine', albumCount: 1 },
+        { id: 'lib-only', name: 'Pearl Jam Tribute', albumCount: 1 },
+      ] as never);
+      seedDownloadedAlbum('d1', 'pj');
+      seedDownloadedAlbum('d2', 'pjh');
+      seedDownloadedAlbum('d3', 'pearls', 4); // partial
+    });
+
+    it('returns downloaded artists whose name matches confidently', async () => {
+      const ids = (await performOfflineSearch('pearl jam')).artists.map((a) => a.id);
+      // `lib-only` is in the library but not downloaded; PJ Harvey does not match.
+      expect(ids).toEqual(['pj']);
+    });
+
+    it('ranks several matching downloaded artists best-first', async () => {
+      await upsertArtists(db(), [{ id: 'pjx', name: 'Pearl Jamz', albumCount: 1 }] as never);
+      seedDownloadedAlbum('d4', 'pjx');
+      const ids = (await performOfflineSearch('pearl jam')).artists.map((a) => a.id);
+      expect(ids).toEqual(['pj', 'pjx']);
+    });
+
+    it('returns no artists when nothing matches', async () => {
+      expect((await performOfflineSearch('zzzz')).artists).toEqual([]);
+    });
+
+    it('honours the partial setting', async () => {
+      expect((await performOfflineSearch('pearls before swine')).artists).toEqual([]);
+      layoutPreferencesStore.setState({ includePartialInDownloadedFilter: true });
+      const ids = (await performOfflineSearch('pearls before swine')).artists.map((a) => a.id);
+      expect(ids).toEqual(['pearls']);
+    });
   });
 
   it('returns empty results for no matches', async () => {

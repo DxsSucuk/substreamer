@@ -522,7 +522,6 @@
   "streak": "Racha",
   "listenToSeeStats": "Escuche algo de música para ver sus estadísticas aquí",
   "notAvailableOffline": "No disponible sin conexión",
-  "artistsNotAvailableOffline": "Los artistas no están disponibles en modo sin conexión",
   "songDownloads": "Descargas de canciones",
   "songCount_one": "{{count}} canción",
   "songCount_few": "{{count}} canciones",

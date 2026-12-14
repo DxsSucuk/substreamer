@@ -644,7 +644,11 @@ export function MoreOptionsSheet() {
   const showRating = !offline && isRatable(entity) && (
     entity.type === 'song' || supports('albumArtistRating')
   );
-  const showArtistLink = !offline && hasArtistLink(entity);
+  // Offline the artist page shows downloads, so it is offered for downloaded music only.
+  const showArtistLink = hasArtistLink(entity) && (!offline || (
+    entity.type === 'song'
+      ? entity.item.id in musicCacheStore.getState().cachedSongs
+      : entity.item.id in musicCacheStore.getState().cachedItems));
   const showAlbumLink = hasAlbumLink(entity) &&
     (!offline || (entity.type === 'song' && entity.item.albumId != null &&
       entity.item.albumId in musicCacheStore.getState().cachedItems));

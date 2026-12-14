@@ -81,6 +81,18 @@ const seedDownloadedAlbum = (id: string, expected = 0, present: string[] = []): 
   });
 };
 
+/** A downloaded album item whose album artist is `artistId`, with the artist's name captured,
+ *  which puts the artist in the downloaded set. */
+const seedDownloadedArtist = (artistId: string, itemId: string): void => {
+  seedDownloadedAlbum(itemId);
+  db().runSync('INSERT INTO cached_albums (item_id, artist_id) VALUES (?, ?)', [itemId, artistId]);
+  db().runSync('INSERT INTO cached_artists (artist_id, name, sort_title) VALUES (?, ?, ?)', [
+    artistId,
+    `Artist ${artistId}`,
+    `artist ${artistId}`,
+  ]);
+};
+
 /** What a completing download does to the store: bump the counter the SQL read keys on. */
 const bumpRevision = (): void => {
   act(() => {
@@ -91,7 +103,13 @@ const bumpRevision = (): void => {
 beforeAll(() => ensureNormalizedSchema(db()));
 
 beforeEach(() => {
-  for (const t of ['cached_item_songs', 'cached_items', 'cached_songs']) {
+  for (const t of [
+    'cached_item_songs',
+    'cached_albums',
+    'cached_items',
+    'cached_songs',
+    'cached_artists',
+  ]) {
     db().runSync(`DELETE FROM ${t}`);
   }
   musicCacheStore.setState({ revision: 0 });
@@ -116,16 +134,28 @@ beforeEach(() => {
 const rowIds = (r: ReturnType<typeof render>): string[] =>
   r.queryAllByTestId(/^(artist|album|song):/).map((n) => String(n.props.testID));
 
-describe('SearchScreen — downloaded filter drops artists entirely', () => {
-  // Artists cannot be downloaded. Keeping an artist who merely owns a matching downloaded
-  // album would disagree with the library tab (hides artists) and with offline search
-  // (returns none). All three agree: no artists under the Downloaded filter.
-  it('renders no artist rows when the Downloaded filter is on', async () => {
+describe('SearchScreen — downloaded filter keeps the downloaded artists', () => {
+  const artistRows = (r: ReturnType<typeof render>): string[] =>
+    rowIds(r).filter((id) => id.startsWith('artist:'));
+
+  it('keeps only artists in the downloaded set when the Downloaded filter is on', async () => {
     filterBarStore.setState({ downloadedOnly: true });
-    seedDownloadedAlbum('al1'); // so the screen has content once the read lands
+    seedDownloadedArtist('ar1', 'al1');
     const r = render(<SearchScreen />);
+    // No artist rows before the set is known.
+    expect(artistRows(r)).toEqual([]);
     await waitFor(() => expect(r.queryByTestId('album:al1')).not.toBeNull());
-    expect(rowIds(r).filter((id) => id.startsWith('artist:'))).toEqual([]);
+    expect(artistRows(r)).toEqual(['artist:ar1']);
+  });
+
+  it('re-reads the artist set when a download lands', async () => {
+    filterBarStore.setState({ downloadedOnly: true });
+    seedDownloadedArtist('ar1', 'al1');
+    const r = render(<SearchScreen />);
+    await waitFor(() => expect(artistRows(r)).toEqual(['artist:ar1']));
+    seedDownloadedArtist('ar2', 'al2');
+    bumpRevision();
+    await waitFor(() => expect(artistRows(r)).toEqual(['artist:ar1', 'artist:ar2']));
   });
 
   it('still renders artists when the filter is off', () => {

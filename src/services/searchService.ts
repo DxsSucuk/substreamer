@@ -8,12 +8,14 @@ import {
 } from './subsonicService';
 import { musicCacheStore, getSongEnvelope } from '../store/musicCacheStore';
 import { offlineModeStore } from '../store/offlineModeStore';
+import { layoutPreferencesStore } from '../store/layoutPreferencesStore';
 import { syncStatusStore } from '../store/syncStatusStore';
 import { connectivityStore } from '../store/connectivityStore';
 import { getDb } from '../store/persistence/db';
 import { hasLocalCorpus, searchAlbums, searchArtists, searchSongs } from '../db/repository/search';
 import { albumListRowToAlbumID3, listAlbumsByIds } from '../db/repository/albums';
 import { artistListRowToArtistID3 } from '../db/repository/artists';
+import { listDownloadedArtists } from '../db/repository/cachedArtists';
 import { songListRowToChild } from '../db/repository/songs';
 import { listPlaylistsByIds, playlistListRowToPlaylist } from '../db/repository/playlists';
 import { normalize, tokenize, metaphoneKey, scoreField, scoreCandidate, REJECT, CONFIDENT } from './searchMatch';
@@ -72,6 +74,17 @@ export async function performOfflineSearch(
     .sort((x, y) => y.s - x.s)
     .map((x) => x.p);
 
+  // Downloaded artists: the set is small, so every name is scored; only confident matches,
+  // as on the full-library path.
+  const includePartial = layoutPreferencesStore.getState().includePartialInDownloadedFilter;
+  const artists = (db ? await listDownloadedArtists(db, includePartial) : [])
+    .map(artistListRowToArtistID3)
+    .map((a) => ({ a, s: scoreField(query, a.name).score }))
+    .filter((x) => x.s >= CONFIDENT)
+    .sort((x, y) => y.s - x.s)
+    .slice(0, ARTIST_RESULT_CAP)
+    .map((x) => x.a);
+
   const playlistAlbums: AlbumID3[] = playlists.map((p) => ({
     id: p.id,
     name: p.name,
@@ -113,8 +126,7 @@ export async function performOfflineSearch(
 
   return {
     albums: [...albums, ...playlistAlbums].slice(0, ALBUM_RESULT_CAP),
-    // No artists offline — a meaningful artist view needs online calls.
-    artists: [],
+    artists,
     songs: scored.slice(0, SONG_RESULT_CAP).map((x) => x.c),
   };
 }

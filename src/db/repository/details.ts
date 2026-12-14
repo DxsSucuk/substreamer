@@ -13,7 +13,7 @@
  * Pure reads; a `null` entity means the id isn't synced yet, and the caller then does an
  * on-demand server fetch that upserts into the normalized tables.
  */
-import type { ArtistID3 } from 'subsonic-api';
+import type { ArtistID3, Child } from 'subsonic-api';
 
 import type { InternalDb } from '../client';
 import {
@@ -100,7 +100,8 @@ export interface ArtistBioRow {
 }
 
 export interface ArtistTopSongsRow {
-  songs: LibrarySong[];
+  /** Library songs online; offline, possibly downloaded-song envelopes (fewer fields). */
+  songs: Child[];
   retrievedAt: number;
   /** The size REQUESTED, so an artist with fewer tracks is not a permanent miss. */
   listLength: number;

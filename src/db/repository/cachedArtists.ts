@@ -43,19 +43,27 @@ const artistIdsSql = (includePartial: boolean, match: string): string =>
   'SELECT cs.artist_id, cs.artist, 1 FROM cached_songs cs ' +
   `WHERE cs.${match} AND cs.song_id IN (${countedSongIds(includePartial)})`;
 
-/** `ArtistListRow` over a `d.artist_id` id list: library row first, captured row as fallback. */
-const ARTIST_COLS = [
-  'd.artist_id AS "id"',
-  'COALESCE(a.name, c.name) AS "name"',
-  'COALESCE(a.sort_name, c.sort_name) AS "sort_name"',
-  'COALESCE(a.sort_title, c.sort_title) AS "sort_title"',
-  'COALESCE(a.cover_art, c.cover_art) AS "cover_art"',
-  'a.artist_image_url AS "artist_image_url"',
-  'a.album_count AS "album_count"',
-  'a.starred AS "starred"',
-  'a.user_rating AS "user_rating"',
-  'a.music_brainz_id AS "music_brainz_id"',
-].join(', ');
+/**
+ * `ArtistListRow` over a `d.artist_id` id list: library row first, captured row as fallback.
+ * `album_count` is the library's count; with no library row it is the number of gated
+ * downloaded albums, so the row does not read "0 albums" over albums that are on disk.
+ */
+const artistCols = (includePartial: boolean): string =>
+  [
+    'd.artist_id AS "id"',
+    'COALESCE(a.name, c.name) AS "name"',
+    'COALESCE(a.sort_name, c.sort_name) AS "sort_name"',
+    'COALESCE(a.sort_title, c.sort_title) AS "sort_title"',
+    'COALESCE(a.cover_art, c.cover_art) AS "cover_art"',
+    'a.artist_image_url AS "artist_image_url"',
+    'COALESCE(a.album_count, (SELECT COUNT(*) FROM cached_albums dca ' +
+      'JOIN cached_items ci ON ci.item_id = dca.item_id ' +
+      `WHERE ci.type = 'album'${partialGate(includePartial)} AND dca.artist_id = d.artist_id)) ` +
+      'AS "album_count"',
+    'a.starred AS "starred"',
+    'a.user_rating AS "user_rating"',
+    'a.music_brainz_id AS "music_brainz_id"',
+  ].join(', ');
 
 const ARTIST_JOINS =
   'LEFT JOIN artists a ON a.id = d.artist_id ' +
@@ -68,7 +76,7 @@ export async function listDownloadedArtists(
   includePartial: boolean,
 ): Promise<ArtistListRow[]> {
   return db.getAllAsync<ArtistListRow>(
-    `SELECT ${ARTIST_COLS} ` +
+    `SELECT ${artistCols(includePartial)} ` +
       `FROM (SELECT DISTINCT artist_id FROM (${artistIdsSql(includePartial, 'artist_id IS NOT NULL')})) d ` +
       `${ARTIST_JOINS} ORDER BY COALESCE(a.sort_title, c.sort_title), d.artist_id`,
   );
@@ -80,7 +88,7 @@ async function getDownloadedArtistRow(
   includePartial: boolean,
 ): Promise<ArtistListRow | null> {
   return db.getFirstAsync<ArtistListRow>(
-    `SELECT ${ARTIST_COLS} FROM (SELECT ? AS artist_id) d ${ARTIST_JOINS} ` +
+    `SELECT ${artistCols(includePartial)} FROM (SELECT ? AS artist_id) d ${ARTIST_JOINS} ` +
       `AND EXISTS (${artistIdsSql(includePartial, 'artist_id = ?')})`,
     [id, id, id],
   );
@@ -140,6 +148,25 @@ export async function getDownloadedArtistSongs(
       'LIMIT ?',
     [id, limit],
   );
+}
+
+/**
+ * The ids among `ids` that are downloaded songs counting toward the set (the same partial
+ * gate as {@link getDownloadedArtistSongs}).
+ */
+export async function downloadedSongIdsAmong(
+  db: InternalDb,
+  ids: readonly string[],
+  includePartial: boolean,
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await db.getAllAsync<{ song_id: string }>(
+    'SELECT DISTINCT cis.song_id FROM cached_item_songs cis ' +
+      'WHERE cis.song_id IN (SELECT value FROM json_each(?)) ' +
+      `AND cis.item_id IN (${countedItemIds(includePartial)})`,
+    [JSON.stringify(ids)],
+  );
+  return new Set(rows.map((r) => r.song_id));
 }
 
 /** The biography captured for a downloaded artist. Null when none was captured. */
