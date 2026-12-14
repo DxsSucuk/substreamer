@@ -41,7 +41,7 @@ const flush = () => act(async () => {
 
 beforeEach(() => {
   hydrateAlbumInfo.mockClear();
-  fetchAlbumInfo.mockClear();
+  fetchAlbumInfo.mockReset().mockResolvedValue(null);
   hydrateAlbumInfo.mockResolvedValue(null);
   albumInfoStore.setState({ entries: {}, loading: {}, errors: {}, hydrateAlbumInfo, fetchAlbumInfo });
   offlineModeStore.setState({ offlineMode: false });
@@ -55,6 +55,55 @@ describe('usePlayerAlbumInfo — automatic load', () => {
     expect(hydrateAlbumInfo).toHaveBeenCalledWith('a1');
     expect(fetchAlbumInfo).toHaveBeenCalledTimes(1);
     expect(fetchAlbumInfo).toHaveBeenCalledWith('a1', 'Artist', 'Album');
+  });
+
+  /** A fetch that stays in flight across renders (as a network request does) and fails
+   *  when released; the store flips loading on and off around it. */
+  const failingFetch = () => {
+    const releases: Array<() => void> = [];
+    fetchAlbumInfo.mockImplementation(async (albumId: string) => {
+      albumInfoStore.setState({ loading: { ...albumInfoStore.getState().loading, [albumId]: true } });
+      await new Promise<void>((r) => { releases.push(r); });
+      albumInfoStore.setState({ loading: {}, errors: { [albumId]: 'error' } });
+      return null;
+    });
+    return async () => {
+      await act(async () => {
+        releases.splice(0).forEach((release) => release());
+        await Promise.resolve();
+      });
+      await flush();
+      await flush();
+    };
+  };
+
+  it('does not fetch again by itself after the first fetch fails', async () => {
+    const failAll = failingFetch();
+    setUp({ albumId: 'a1' });
+    await flush();
+    expect(fetchAlbumInfo).toHaveBeenCalledTimes(1);
+
+    await failAll();
+    await failAll();
+
+    expect(fetchAlbumInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fetch again by itself after a failed fetch for a new album', async () => {
+    const failAll = failingFetch();
+    const { rerender } = setUp({ albumId: 'a1' });
+    await flush();
+    await failAll();
+    await failAll();
+    fetchAlbumInfo.mockClear();
+
+    rerender({ albumId: 'a2' });
+    await flush();
+    await failAll();
+    await failAll();
+
+    expect(fetchAlbumInfo).toHaveBeenCalledTimes(1);
+    expect(fetchAlbumInfo).toHaveBeenCalledWith('a2', 'Artist', 'Album');
   });
 
   it('does not fetch when the stored row hits', async () => {

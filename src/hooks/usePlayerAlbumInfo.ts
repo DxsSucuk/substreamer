@@ -74,11 +74,6 @@ export function usePlayerAlbumInfo(
     })();
   }, [enabled, offline, albumId, entry, loading, artist, album]);
 
-  // Reset the per-album guard when the album changes.
-  useEffect(() => {
-    fetchAttemptedRef.current = null;
-  }, [albumId]);
-
   // Retry and refresh are network-only, so both are no-ops offline.
   const handleRetry = useCallback(() => {
     if (!albumId || offline) return;
