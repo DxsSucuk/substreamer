@@ -3194,7 +3194,7 @@ describe('redownloadTrack', () => {
     expect(await redownloadTrack('album-1', 't1')).toBe(true);
   });
 
-  it('downloads through the native download with the app User-Agent', async () => {
+  it('downloads through the native download to its own tmp file with the app User-Agent', async () => {
     mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
     mockFileExists = true;
     mockFileSize = 8000;
@@ -3203,7 +3203,7 @@ describe('redownloadTrack', () => {
     expect(await redownloadTrack('album-1', 't1')).toBe(true);
     expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledWith(
       'https://example.com/stream',
-      expect.stringMatching(/t1\.[a-z0-9]+\.tmp$/),
+      expect.stringMatching(/\/t1\.[a-z0-9]+\.redownload\.tmp$/),
       'redownload:t1',
       { 'User-Agent': APP_USER_AGENT },
     );
