@@ -1,5 +1,6 @@
 import Ionicons from '@react-native-vector-icons/ionicons/static';
 import i18next from 'i18next';
+import { shareAsync } from 'expo-sharing';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +10,8 @@ import { useThemedAlert } from '../../hooks/useThemedAlert';
 import { settingsStyles } from '../../styles/settingsStyles';
 import {
   createBackup,
+  exportBackupFile,
+  importBackupFile,
   makeBackupIdentityKey,
   pruneBackups,
 } from '../../services/backupService';
@@ -36,6 +39,8 @@ export function BackupRestoreCard() {
   );
 
   const [backingUp, setBackingUp] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [restoreSheetVisible, setRestoreSheetVisible] = useState(false);
 
   const handleToggleAutoBackup = useCallback(() => {
@@ -51,6 +56,54 @@ export function BackupRestoreCard() {
       alert(t('backupFailed'), t('backupFailedMessage'));
     } finally {
       setBackingUp(false);
+    }
+  }, [alert, t]);
+
+  const handleExport = useCallback(async () => {
+    setExporting(true);
+    try {
+      const stem = await createBackup();
+      if (!stem) throw new Error('No backup written');
+      await pruneBackups();
+      const uri = await exportBackupFile(stem);
+      await shareAsync(uri, { mimeType: 'application/gzip', dialogTitle: t('exportBackup') });
+    } catch {
+      alert(t('backupExportFailed'), t('backupExportFailedMessage'));
+    } finally {
+      setExporting(false);
+    }
+  }, [alert, t]);
+
+  const handleImport = useCallback(async () => {
+    setImporting(true);
+    try {
+      const result = await importBackupFile();
+      switch (result.status) {
+        case 'canceled':
+          break;
+        case 'imported':
+          if (result.alreadyPresent) {
+            alert(t('backupAlreadyImported'), t('backupImportedMessage'));
+          } else if (result.visibility === 'hidden') {
+            alert(t('backupImported'), t('backupImportedOtherAccount', { username: result.entry.username }));
+          } else {
+            alert(t('backupImported'), t('backupImportedMessage'));
+          }
+          break;
+        case 'invalid':
+          alert(t('backupImportFailed'), t('backupImportInvalid'));
+          break;
+        case 'newer':
+          alert(t('backupImportFailed'), t('backupImportNewer'));
+          break;
+        case 'tooLarge':
+          alert(t('backupImportFailed'), t('backupImportTooLarge'));
+          break;
+      }
+    } catch {
+      alert(t('backupImportFailed'), t('backupImportFailedMessage'));
+    } finally {
+      setImporting(false);
     }
   }, [alert, t]);
 
@@ -107,6 +160,44 @@ export function BackupRestoreCard() {
             >
               <Ionicons name="cloud-download-outline" size={18} color={colors.textPrimary} />
               <Text style={[styles.actionButtonText, { color: colors.textPrimary }]}>{t('restore')}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.buttonRow}>
+            <Pressable
+              onPress={handleExport}
+              disabled={exporting}
+              style={({ pressed }) => [
+                styles.actionButton,
+                { borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
+                pressed && !exporting && settingsStyles.pressed,
+              ]}
+            >
+              {exporting ? (
+                <ActivityIndicator size="small" color={colors.textPrimary} />
+              ) : (
+                <>
+                  <Ionicons name="share-outline" size={18} color={colors.textPrimary} />
+                  <Text style={[styles.actionButtonText, { color: colors.textPrimary }]}>{t('exportBackup')}</Text>
+                </>
+              )}
+            </Pressable>
+            <Pressable
+              onPress={handleImport}
+              disabled={importing}
+              style={({ pressed }) => [
+                styles.actionButton,
+                { borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
+                pressed && !importing && settingsStyles.pressed,
+              ]}
+            >
+              {importing ? (
+                <ActivityIndicator size="small" color={colors.textPrimary} />
+              ) : (
+                <>
+                  <Ionicons name="folder-open-outline" size={18} color={colors.textPrimary} />
+                  <Text style={[styles.actionButtonText, { color: colors.textPrimary }]}>{t('importBackup')}</Text>
+                </>
+              )}
             </Pressable>
           </View>
         </View>

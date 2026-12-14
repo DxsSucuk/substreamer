@@ -16,6 +16,7 @@ import {
 import { CertificatePromptModal } from '../components/CertificatePromptModal';
 import { LanguageSelector } from '../components/LanguageSelector';
 import WaveformLogo from '../components/WaveformLogo';
+import { importBackupFile } from '../services/backupService';
 import { beginReidSession } from '../services/navidromeReid/reidSession';
 import { fetchServerInfo, login as subsonicLogin } from '../services/subsonicService';
 import { trustCertificateForHost } from '../services/sslTrustService';
@@ -42,7 +43,9 @@ export function LoginScreen() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [legacyAuth, setLegacyAuth] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
 
@@ -102,6 +105,30 @@ export function LoginScreen() {
   const handleCancelCert = useCallback(() => {
     setCertModalVisible(false);
     setError(t('connectionCancelledUntrusted'));
+  }, [t]);
+
+  // Fills in the server and username only. The password is never in a backup.
+  const handleImportBackup = useCallback(async () => {
+    setImporting(true);
+    try {
+      const result = await importBackupFile();
+      if (result.status === 'imported') {
+        if (result.entry.serverUrl) setServerUrl(result.entry.serverUrl);
+        if (result.entry.username) setUsername(result.entry.username);
+        setError(null);
+        setNotice(t('backupImportedLoginHint'));
+      } else if (result.status === 'invalid') {
+        setError(t('backupImportInvalid'));
+      } else if (result.status === 'newer') {
+        setError(t('backupImportNewer'));
+      } else if (result.status === 'tooLarge') {
+        setError(t('backupImportTooLarge'));
+      }
+    } catch {
+      setError(t('backupImportFailedMessage'));
+    } finally {
+      setImporting(false);
+    }
   }, [t]);
 
   if (isLoggedIn) {
@@ -347,6 +374,8 @@ export function LoginScreen() {
 
           {error ? (
             <Text style={styles.error}>{error}</Text>
+          ) : notice ? (
+            <Text style={styles.notice}>{notice}</Text>
           ) : null}
 
           {/* Submit button */}
@@ -364,6 +393,14 @@ export function LoginScreen() {
             ) : (
               <Text style={styles.buttonText}>{t('logIn')}</Text>
             )}
+          </Pressable>
+
+          <Pressable
+            style={({ pressed }) => [styles.importButton, pressed && styles.certButtonPressed]}
+            onPress={handleImportBackup}
+            disabled={loading || importing}
+          >
+            <Text style={styles.importButtonText}>{t('importBackupLogin')}</Text>
           </Pressable>
 
           <View style={styles.languageSelector}>
@@ -440,6 +477,12 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 4,
   },
+  notice: {
+    fontSize: 14,
+    color: '#FFFFFF',
+    marginTop: 8,
+    marginBottom: 4,
+  },
   button: {
     backgroundColor: '#FFFFFF',
     borderRadius: 24,
@@ -501,6 +544,15 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
   certButtonText: {
+    fontSize: 15,
+    color: '#FFFFFF',
+  },
+  importButton: {
+    paddingVertical: 12,
+    marginTop: 8,
+    alignItems: 'center',
+  },
+  importButtonText: {
     fontSize: 15,
     color: '#FFFFFF',
   },

@@ -1,7 +1,7 @@
 import Ionicons from '@react-native-vector-icons/ionicons/static';
 import i18next from 'i18next';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
 
@@ -42,6 +42,7 @@ export function RestoreBackupSheet({
   const [otherExpanded, setOtherExpanded] = useState(false);
   const [selected, setSelected] = useState<BackupEntry | null>(null);
   const [state, setState] = useState<RestoreState>('idle');
+  const [restoreSettings, setRestoreSettings] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const chevronRotation = useSharedValue(0);
   const chevronStyle = useAnimatedStyle(() => ({
@@ -60,6 +61,7 @@ export function RestoreBackupSheet({
       setCurrentList(result.current);
       setOtherList(result.other);
       setSelected(null);
+      setRestoreSettings(false);
       setState('idle');
       setOtherExpanded(false);
       chevronRotation.value = 0;
@@ -83,13 +85,14 @@ export function RestoreBackupSheet({
   const handleSelect = useCallback((entry: BackupEntry) => {
     if (state !== 'idle') return;
     setSelected((prev) => prev?.stem === entry.stem ? null : entry);
+    setRestoreSettings(false);
   }, [state]);
 
   const performRestore = useCallback(
-    (entry: BackupEntry, mode: 'replace' | 'merge') => async () => {
+    (entry: BackupEntry, mode: 'replace' | 'merge', settings: boolean) => async () => {
       setState('restoring');
       const [result] = await Promise.allSettled([
-        restoreBackup(entry, mode),
+        restoreBackup(entry, mode, { settings }),
         minDelay(MIN_SPINNER_MS),
       ]);
       if (result.status === 'fulfilled') {
@@ -131,6 +134,10 @@ export function RestoreBackupSheet({
     if (entry.bookmarkCount > 0) {
       parts.push(t('backupBookmarkCount', { count: entry.bookmarkCount }));
     }
+    const settings = restoreSettings && entry.hasSettings;
+    if (settings) {
+      parts.push(t('settings'));
+    }
     const dateStr = new Date(entry.createdAt).toLocaleString(i18next.language, {
       dateStyle: 'medium',
       timeStyle: 'short',
@@ -148,8 +155,8 @@ export function RestoreBackupSheet({
         }),
         [
           { text: t('cancel'), style: 'cancel' },
-          { text: t('restoreReplace'), style: 'destructive', onPress: performRestore(entry, 'replace') },
-          { text: t('restoreMerge'), onPress: performRestore(entry, 'merge') },
+          { text: t('restoreReplace'), style: 'destructive', onPress: performRestore(entry, 'replace', settings) },
+          { text: t('restoreMerge'), onPress: performRestore(entry, 'merge', settings) },
         ],
       );
       return;
@@ -160,9 +167,9 @@ export function RestoreBackupSheet({
       message: t('restoreBackupConfirmMessage', { date: dateStr, details: parts.join(', ') }),
       confirmLabel: t('restore'),
       destructive: true,
-      onConfirm: performRestore(entry, 'replace'),
+      onConfirm: performRestore(entry, 'replace', settings),
     });
-  }, [selected, state, localDeviceId, alert, confirm, t, performRestore]);
+  }, [selected, state, restoreSettings, localDeviceId, alert, confirm, t, performRestore]);
 
   function renderRow(entry: BackupEntry, includeServerUrl: boolean) {
     const isSelected = selected?.stem === entry.stem;
@@ -180,9 +187,12 @@ export function RestoreBackupSheet({
     if (entry.bookmarkCount > 0) {
       details.push(t('backupBookmarkCount', { count: entry.bookmarkCount }));
     }
+    if (entry.hasSettings) {
+      details.push(t('settings'));
+    }
     const totalBytes =
       entry.scrobbleSizeBytes + entry.mbidOverrideSizeBytes + entry.scrobbleExclusionSizeBytes
-      + entry.bookmarkSizeBytes;
+      + entry.bookmarkSizeBytes + entry.settingsSizeBytes;
     return (
       <Pressable
         key={entry.stem}
@@ -269,6 +279,25 @@ export function RestoreBackupSheet({
             </ScrollView>
 
             <View style={styles.actions}>
+              {selected?.hasSettings && (
+                <View style={styles.settingsRow}>
+                  <View style={styles.settingsText}>
+                    <Text style={[styles.settingsLabel, { color: colors.textPrimary }]}>
+                      {t('restoreSettings')}
+                    </Text>
+                    <Text style={[styles.settingsHint, { color: colors.textSecondary }]}>
+                      {t('restoreSettingsHint')}
+                    </Text>
+                  </View>
+                  <Switch
+                    accessibilityLabel={t('restoreSettings')}
+                    value={restoreSettings}
+                    onValueChange={setRestoreSettings}
+                    disabled={state !== 'idle'}
+                    trackColor={{ false: colors.border, true: colors.primary }}
+                  />
+                </View>
+              )}
               <Pressable
                 onPress={handleRestore}
                 disabled={!selected || state === 'restoring' || state === 'success'}
@@ -363,6 +392,10 @@ const styles = StyleSheet.create({
   },
   otherTitle: { fontSize: 13, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 },
   actions: { marginTop: 16, paddingHorizontal: 4 },
+  settingsRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+  settingsText: { flex: 1 },
+  settingsLabel: { fontSize: 15, fontWeight: '600' },
+  settingsHint: { fontSize: 12, lineHeight: 16, marginTop: 2 },
   restoreButton: {
     flexDirection: 'row',
     alignItems: 'center',

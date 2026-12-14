@@ -117,6 +117,14 @@ export interface BackupEntry {
   deviceLabel: string | null;
 }
 
+/** Where an imported backup lists for the current session; `loggedOut` without one. */
+export type ImportVisibility = 'current' | 'other' | 'hidden' | 'loggedOut';
+
+export type ImportResult =
+  | { status: 'canceled' }
+  | { status: 'imported'; entry: BackupEntry; visibility: ImportVisibility; alreadyPresent: boolean }
+  | { status: 'invalid' | 'newer' | 'tooLarge' };
+
 /** Restore application strategy — wholesale replace or merge into existing local data. */
 export type RestoreMode = 'replace' | 'merge';
 
@@ -142,6 +150,15 @@ export interface RestoreCounts {
 const BACKUP_DIR_NAME = 'backups';
 const MAX_BACKUPS = 5;
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const EXPORT_FORMAT = 'substreamer-backup';
+/** Version of the envelope shape; independent of the meta version inside it. */
+const EXPORT_FORMAT_VERSION = 1;
+const LATEST_META_VERSION = 7;
+/** Bounds the compressed file only, to refuse an unrelated large pick (iOS reads it whole). */
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+/** An imported stem becomes a file name, so it must look like one this app writes. */
+const STEM_PATTERN = /^backup-[0-9T-]+(-[0-9A-Za-z]+)?$/;
 
 /* ------------------------------------------------------------------ */
 /*  Directory setup                                                    */
@@ -347,7 +364,7 @@ export async function createBackup(
   };
 
   const metaFile = new File(backupDir, metaFileName(stem));
-  metaFile.write(JSON.stringify(meta));
+  await metaFile.write(JSON.stringify(meta));
 
   const identityKey = makeBackupIdentityKey(identityUrl, username);
   backupStore.getState().setLastBackupTime(identityKey, Date.now());
@@ -599,6 +616,167 @@ export async function restoreBackup(
     bookmarkCount, bookmarkSkipped,
     settingsApplied,
   };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Export and import as one file                                      */
+/* ------------------------------------------------------------------ */
+
+/** Envelope keys are the meta's dataset keys; scrobbles is the only array dataset. */
+const EXPORT_DATASETS = [
+  { key: 'scrobbles', fileName: scrobblesFileName, isArray: true },
+  { key: 'mbidOverrides', fileName: mbidFileName, isArray: false },
+  { key: 'scrobbleExclusions', fileName: exclusionsFileName, isArray: false },
+  { key: 'bookmarks', fileName: bookmarksFileName, isArray: false },
+  { key: 'settings', fileName: settingsFileName, isArray: false },
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Writes the backup `stem` as one gzip file in the cache and returns its URI. The envelope
+ * is built from the stored JSON text, which the app wrote with JSON.stringify, so nothing is
+ * parsed and re-serialised. Throws when the meta or a dataset it lists is missing.
+ */
+export async function exportBackupFile(stem: string): Promise<string> {
+  const metaFile = new File(backupDir, metaFileName(stem));
+  if (!metaFile.exists) {
+    throw new Error('Backup meta file not found');
+  }
+  const metaText = await metaFile.text();
+  const meta: Record<string, unknown> = JSON.parse(metaText);
+
+  const datasets: string[] = [];
+  for (const { key, fileName } of EXPORT_DATASETS) {
+    if (!meta[key]) continue;
+    const dataFile = new File(backupDir, fileName(stem));
+    if (!dataFile.exists) {
+      throw new Error(`Backup data file not found: ${key}`);
+    }
+    datasets.push(`${JSON.stringify(key)}:${await decompressFromFile(dataFile.uri)}`);
+  }
+  const envelope = `{"format":${JSON.stringify(EXPORT_FORMAT)},"formatVersion":${EXPORT_FORMAT_VERSION},`
+    + `"stem":${JSON.stringify(stem)},"meta":${metaText},"datasets":{${datasets.join(',')}}}`;
+
+  const exportDir = new Directory(Paths.cache, 'backup-export');
+  if (exportDir.exists) exportDir.delete();
+  exportDir.create();
+  const exportFile = new File(exportDir, `substreamer-${stem}.json.gz`);
+  await compressToFile(envelope, exportFile.uri);
+  return exportFile.uri;
+}
+
+type CheckedEnvelope =
+  | { status: 'invalid' | 'newer' }
+  | { status: 'ok'; stem: unknown; meta: Record<string, unknown>; datasets: Record<string, unknown> };
+
+function checkEnvelope(envelope: unknown): CheckedEnvelope {
+  if (!isRecord(envelope) || envelope.format !== EXPORT_FORMAT || !isRecord(envelope.meta)) {
+    return { status: 'invalid' };
+  }
+  const { formatVersion, meta, datasets } = envelope;
+  if (typeof formatVersion !== 'number' || typeof meta.version !== 'number') return { status: 'invalid' };
+  if (formatVersion > EXPORT_FORMAT_VERSION || meta.version > LATEST_META_VERSION) return { status: 'newer' };
+  // Below v4 a meta has no identity, and filtered listings never show it.
+  if (formatVersion < 1 || meta.version < 4 || !Number.isInteger(meta.version)) return { status: 'invalid' };
+  if (
+    typeof meta.createdAt !== 'string' || typeof meta.serverUrl !== 'string'
+    || typeof meta.username !== 'string' || !isRecord(datasets)
+  ) {
+    return { status: 'invalid' };
+  }
+
+  let datasetCount = 0;
+  for (const { key, isArray } of EXPORT_DATASETS) {
+    const entry = meta[key];
+    if (entry == null) continue;
+    const data = datasets[key];
+    if (
+      !isRecord(entry) || typeof entry.itemCount !== 'number'
+      || (isArray ? !Array.isArray(data) : !isRecord(data))
+    ) {
+      return { status: 'invalid' };
+    }
+    datasetCount++;
+  }
+  if (datasetCount === 0) return { status: 'invalid' };
+  return { status: 'ok', stem: envelope.stem, meta, datasets };
+}
+
+async function findBackup(stem: string): Promise<BackupEntry | null> {
+  const { current } = await listBackups();
+  return current.find((entry) => entry.stem === stem) ?? null;
+}
+
+function importVisibility(entry: BackupEntry): ImportVisibility {
+  const { serverUrl, primaryServerUrl, username } = authStore.getState();
+  const identityUrl = primaryServerUrl ?? serverUrl;
+  if (!identityUrl || !username) return 'loggedOut';
+  if (!entry.username || !usernamesMatch(entry.username, username)) return 'hidden';
+  return entry.serverUrl && serverUrlsMatch(entry.serverUrl, identityUrl) ? 'current' : 'other';
+}
+
+/**
+ * Lets the user pick an exported file and adds it to the backups folder, where the restore
+ * sheet lists it. A pick that fails resolves as canceled, like a user cancel. A backup whose
+ * stem is already present is not written again; its existing entry is returned.
+ */
+export async function importBackupFile(): Promise<ImportResult> {
+  const picked = await File.pickFileAsync();
+  if (picked.canceled) return { status: 'canceled' };
+  // `size` is 0 when the picker cannot tell; the local copy is checked again below.
+  if (picked.result.size > MAX_IMPORT_BYTES) return { status: 'tooLarge' };
+
+  // The picked URI can be an Android content URI, which expo-gzip cannot read.
+  const importDir = new Directory(Paths.cache, 'backup-import');
+  if (!importDir.exists) importDir.create();
+  const localCopy = new File(importDir, 'import.gz');
+  try {
+    await picked.result.copy(localCopy, { overwrite: true });
+    if (localCopy.size > MAX_IMPORT_BYTES) return { status: 'tooLarge' };
+
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(await decompressFromFile(localCopy.uri));
+    } catch {
+      return { status: 'invalid' };
+    }
+    const checked = checkEnvelope(envelope);
+    if (checked.status !== 'ok') return { status: checked.status };
+
+    const stem = typeof checked.stem === 'string' && STEM_PATTERN.test(checked.stem)
+      ? checked.stem
+      : `backup-${makeTimestamp()}-import`;
+
+    initBackupDir();
+    const metaFile = new File(backupDir, metaFileName(stem));
+    if (metaFile.exists) {
+      const existing = await findBackup(stem);
+      if (existing) {
+        return { status: 'imported', entry: existing, visibility: importVisibility(existing), alreadyPresent: true };
+      }
+    }
+
+    const meta = { ...checked.meta };
+    for (const { key, fileName } of EXPORT_DATASETS) {
+      const datasetMeta = meta[key] as BackupDatasetMeta | null | undefined;
+      if (datasetMeta == null) continue;
+      meta[key] = await writeBackupDataset(fileName(stem), checked.datasets[key], datasetMeta.itemCount);
+    }
+    // Last: a backup lists only once its meta exists, and startup cleanup removes
+    // datasets left without one, so an interrupted import leaves nothing behind.
+    await metaFile.write(JSON.stringify(meta));
+
+    const entry = await findBackup(stem);
+    if (!entry) throw new Error('Imported backup is not listed');
+    return { status: 'imported', entry, visibility: importVisibility(entry), alreadyPresent: false };
+  } finally {
+    try {
+      if (localCopy.exists) localCopy.delete();
+    } catch { /* best-effort: the cache folder is the system's to clear */ }
+  }
 }
 
 /* ------------------------------------------------------------------ */
