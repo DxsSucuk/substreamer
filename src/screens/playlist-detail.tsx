@@ -274,8 +274,8 @@ export function PlaylistDetailScreen() {
     // See album-detail: local answers a normal open, pull-to-refresh forces the server.
     const data = await fetchPlaylistDetail(playlistId, { force: isRefresh });
     setPlaylist(data);
-    if (isRefresh && data?.id) {
-      refreshCoverArt(data.id, 'playlist-detail-pull').catch(() => { /* non-critical */ });
+    if (isRefresh && data?.coverArt) {
+      refreshCoverArt(data.coverArt, 'playlist-detail-pull').catch(() => { /* non-critical */ });
     }
     return data ? null : t('playlistNotFound');
   }, [t]);

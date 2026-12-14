@@ -209,8 +209,8 @@ export function ArtistDetailScreen() {
       return t('artistNotFound');
     }
     setArtist({ ...base.artist, album: base.albums } as ArtistWithAlbumsID3);
-    if (isRefresh && base.artist.id) {
-      refreshCoverArt(base.artist.id, 'artist-detail-pull').catch(() => { /* non-critical */ });
+    if (isRefresh && base.artist.coverArt) {
+      refreshCoverArt(base.artist.coverArt, 'artist-detail-pull').catch(() => { /* non-critical */ });
     }
     return null;
   }, [t]);

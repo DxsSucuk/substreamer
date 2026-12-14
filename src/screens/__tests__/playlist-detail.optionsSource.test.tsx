@@ -13,12 +13,13 @@ jest.mock('../../store/persistence/kvStorage', () =>
  */
 
 import React from 'react';
-import { render, waitFor } from '@testing-library/react-native';
+import { act, render, waitFor } from '@testing-library/react-native';
 
 import type { Child } from '../../services/subsonicService';
 import type { TrackRowProps } from '../../components/TrackRow';
 
 const mockTrackRowProps: TrackRowProps[] = [];
+let mockRefreshControl: React.ReactElement<{ onRefresh: () => void }> | undefined;
 jest.mock('../../components/TrackRow', () => ({
   TrackRow: (props: TrackRowProps) => {
     mockTrackRowProps.push(props);
@@ -34,18 +35,23 @@ jest.mock('@shopify/flash-list', () => {
       data,
       renderItem,
       ListHeaderComponent,
+      refreshControl,
     }: {
       data: unknown[];
       renderItem: (info: { item: unknown; index: number }) => React.ReactNode;
       ListHeaderComponent?: React.ReactNode;
-    }) => (
+      refreshControl?: React.ReactElement<{ onRefresh: () => void }>;
+    }) => {
+      mockRefreshControl = refreshControl;
+      return (
       <View>
         {ListHeaderComponent}
         {data.map((item, index) => (
           <View key={index}>{renderItem({ item, index })}</View>
         ))}
       </View>
-    ),
+      );
+    },
   };
 });
 jest.mock('react-native-reorderable-list', () => {
@@ -124,6 +130,7 @@ jest.mock('../../components/SwipeableRow', () => {
 const playlist = {
   id: 'p1',
   name: 'Road Trip',
+  coverArt: 'pl-p1_5f1c',
   songCount: 2,
   duration: 360,
   owner: 'tester',
@@ -142,7 +149,7 @@ jest.mock('../../services/musicCacheService', () => ({
 }));
 jest.mock('../../services/imageCacheService', () => ({
   ensureCached: jest.fn(),
-  refreshCoverArt: jest.fn(),
+  refreshCoverArt: jest.fn(() => Promise.resolve()),
 }));
 jest.mock('../../services/playerService', () => ({ playTrack: jest.fn() }));
 jest.mock('../../services/subsonicService', () => ({
@@ -179,6 +186,7 @@ jest.mock('../../store/processingOverlayStore', () => ({
 }));
 
 import { PlaylistDetailScreen } from '../playlist-detail';
+import { refreshCoverArt } from '../../services/imageCacheService';
 
 beforeEach(() => {
   mockTrackRowProps.length = 0;
@@ -195,5 +203,21 @@ describe('PlaylistDetailScreen — options-sheet source', () => {
     for (const props of mockTrackRowProps) {
       expect(props.optionsSource).toBe('playlist-detail');
     }
+  });
+});
+
+describe('PlaylistDetailScreen — pull to refresh', () => {
+  it('refreshes the cached cover the hero shows, keyed by its coverArt id', async () => {
+    render(<PlaylistDetailScreen />);
+    await waitFor(() => expect(mockRefreshControl).toBeDefined());
+
+    await act(async () => {
+      mockRefreshControl!.props.onRefresh();
+    });
+
+    await waitFor(() =>
+      expect(refreshCoverArt).toHaveBeenCalledWith('pl-p1_5f1c', 'playlist-detail-pull'),
+    );
+    expect(refreshCoverArt).not.toHaveBeenCalledWith('p1', expect.anything());
   });
 });
