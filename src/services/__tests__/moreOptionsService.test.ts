@@ -745,8 +745,8 @@ describe('playMoreByArtist', () => {
     it('plays songs from cached items matching artist name', async () => {
       seedCache(
         {
-          alb1: { itemId: 'alb1', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2', 's4', 's5'] },
-          alb2: { itemId: 'alb2', name: 'Album Two', coverArtId: 'cov2', songIds: ['s3', 's6'] },
+          alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2', 's4', 's5'] },
+          alb2: { itemId: 'alb2', type: 'album', name: 'Album Two', coverArtId: 'cov2', songIds: ['s3', 's6'] },
         },
         {
           s1: { id: 's1', title: 'Song 1', artist: 'Artist A', duration: 200, bytes: 1000 },
@@ -1167,5 +1167,46 @@ describe('sortArtistSongs', () => {
     ] as never[];
 
     expect(sortArtistSongs(songs).map((s: { id: string }) => s.id)).toEqual(['old', 'new-d1', 'new-d2']);
+  });
+});
+
+describe('offline artist songs held by several items', () => {
+  beforeEach(() => {
+    (offlineModeStore.getState as jest.Mock).mockReturnValue({ offlineMode: true });
+  });
+
+  it('queues a song once, with its album name, when a playlist also holds it', async () => {
+    seedCache(
+      {
+        'pl-1': { itemId: 'pl-1', type: 'playlist', name: 'Road Trip', coverArtId: 'pl-cov', songIds: ['s1'] },
+        alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1', 's2'] },
+        __starred__: { itemId: '__starred__', type: 'playlist', name: 'Starred', coverArtId: 'st', songIds: ['s2'] },
+      },
+      {
+        s1: { id: 's1', title: 'Song 1', artist: 'Artist A', album: 'Album One', coverArt: 'cov1', duration: 200, bytes: 1000 },
+        s2: { id: 's2', title: 'Song 2', artist: 'Artist A', album: 'Album One', coverArt: 'cov1', duration: 180, bytes: 900 },
+      },
+    );
+
+    await playAllByArtist('ar1', 'Artist A', false);
+
+    const [, queue] = mockPlayTrack.mock.calls[0];
+    expect(queue.map((s: any) => s.id).sort()).toEqual(['s1', 's2']);
+    for (const song of queue) {
+      expect(song.album).toBe('Album One');
+      expect(song.coverArt).toBe('cov1');
+    }
+  });
+
+  it('matches by artist id when the cached name differs', async () => {
+    seedCache(
+      { alb1: { itemId: 'alb1', type: 'album', name: 'Album One', coverArtId: 'cov1', songIds: ['s1'] } },
+      { s1: { id: 's1', title: 'Song 1', artist: 'Artist A feat. B', artistId: 'ar1', duration: 200, bytes: 1000 } },
+    );
+
+    await playAllByArtist('ar1', 'Artist A', false);
+
+    const [, queue] = mockPlayTrack.mock.calls[0];
+    expect(queue.map((s: any) => s.id)).toEqual(['s1']);
   });
 });

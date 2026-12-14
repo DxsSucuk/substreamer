@@ -334,16 +334,27 @@ async function fetchAllArtistSongs(
 
   if (offline) {
     const state = musicCacheStore.getState();
+    // Match on the row (cheap) and build the full `Child` only for the hits. `album` and
+    // `coverArt` come from the containing item. A song held by several items (its album
+    // plus a playlist or the starred set) is taken once, from its album item when held.
     const items = Object.values(state.cachedItems);
-    // Match on the row (cheap) and build the full `Child` only for the hits.
-    // `album`/`coverArt` keep coming from the containing item, as they always have.
-    const songs = items.flatMap((item) =>
-      item.songIds.flatMap((id) => {
-        if (state.cachedSongs[id]?.artist !== artistName) return [];
+    const albumsFirst = [
+      ...items.filter((item) => item.type === 'album'),
+      ...items.filter((item) => item.type !== 'album'),
+    ];
+    const seen = new Set<string>();
+    const songs: Child[] = [];
+    for (const item of albumsFirst) {
+      for (const id of item.songIds) {
+        if (seen.has(id)) continue;
+        const row = state.cachedSongs[id];
+        if (!row || (row.artist !== artistName && row.artistId !== artistId)) continue;
         const envelope = getSongEnvelope(id);
-        return envelope ? [{ ...envelope, album: item.name, coverArt: item.coverArtId }] : [];
-      }),
-    );
+        if (!envelope) continue;
+        seen.add(id);
+        songs.push({ ...envelope, album: item.name, coverArt: item.coverArtId });
+      }
+    }
 
     if (songs.length === 0) {
       processingOverlayStore.getState().showError(i18n.t('noOfflineSongsByArtist', { artist: artistName }));
