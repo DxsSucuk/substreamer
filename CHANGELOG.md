@@ -1,5 +1,24 @@
 # Changelog
 
+# [8.1.9-6] - 2026-12-15
+
+- Add the v8.1.9-5 release notes to CHANGELOG.md
+- Add the v8.1.9-5 release notes to CHANGELOG.md
+- Write the release notes from the commits and add them to CHANGELOG.md
+- Point the Obtainium link at the new app id
+- Start iOS background transfers ahead of the download worker
+- Route iOS song downloads through background transfers
+- Add the iOS background downloader, patched for trust and fewer writes
+- Keep downloads running in the background on Android
+- Add a native download keep-alive to expo-async-fs
+- Keep a stopped full-library run from acting on a newer one
+- Stop queueing downloads for an account that logged out
+- Resume a queue of waiting downloads at launch
+- Publish an unsigned iOS build and a SideStore source with each release
+- Use the fork's own app id, me.presti.substreamer
+
+**Full Changelog**: https://github.com/DxsSucuk/substreamer/compare/v8.1.9-5...v8.1.9-6
+
 # [8.1.9-5] - 2026-12-15
 
 - Take the release version from the tag
