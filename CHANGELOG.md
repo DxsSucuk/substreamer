@@ -1,5 +1,34 @@
 # Changelog
 
+# [8.1.9-5] - 2026-12-15
+
+- Take the release version from the tag
+- Stop the logs screen loading when the migration log cannot be read
+- Wait for file writes and moves to finish
+- Export and import a backup as one file
+- Back up settings with each backup
+- Ask for notification permission while the app is visible
+- Switch to the device language on "Device default"
+- Store lyrics for downloaded songs
+- Drop lyrics fetched across a logout
+- Fetch album info once when the request fails
+- Offer the Info and Lyrics player tabs offline
+- Turn off scroll anchoring on lists that replace their rows
+- Browse downloaded artists offline
+- Keep downloaded artists in their own table
+- Show a song's own album in offline artist play
+- Re-read downloaded lists after a completed download lands
+- Add an artist's discography to the queue
+- Queue each offline artist song once
+- Keep same-year albums together in Play All by artist
+- Clear the download queue with one bulk delete
+- Stop blanking covers on cache updates; reload replaced files
+- ci: run the Android build and tests on main, drop Crowdin sync
+- Refresh the displayed cover on detail pull-to-refresh
+- Publish cover-art salt and token together
+
+**Full Changelog**: https://github.com/DxsSucuk/substreamer/compare/v8.1.9-4...v8.1.9-5
+
 ## [8.1.9-4] - 2026-12-14
 
 - Pulled changes from https://github.com/ghenry22/substreamer/pull/334
