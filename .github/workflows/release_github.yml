@@ -19,7 +19,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        
+        with:
+          # The release notes need the previous tag and the commits since it.
+          fetch-depth: 0
+
       - name: Install expo
         run: npm install expo
 
@@ -49,23 +52,63 @@ jobs:
         run: |
           cd android
           ./gradlew --no-daemon assembleRelease -Dorg.gradle.jvmargs='-Xmx4g'
-      - name: Update CHANGELOG
-        id: changelog
-        uses: requarks/changelog-action@v1
+      - name: Write the release notes
+        run: |
+          node scripts/release-notes.js notes "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > release-notes.md
+          cat release-notes.md
+
+      - uses: actions/upload-artifact@v7
         with:
-          token: ${{ github.token }}
-          tag: ${{ github.ref_name }}
-          writeToFile: false
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Create release
         uses: ncipollo/release-action@v1
         id: create_release
         with:
-          generateReleaseNotes: true
           artifacts: "./android/app/build/outputs/apk/release/*.apk"
           makeLatest: true
           name: ${{ github.ref_name }}
-          body: ${{ steps.changelog.outputs.changes }}
+          bodyFile: release-notes.md
           tag: ${{ github.ref_name }}
+
+  changelog:
+    name: Add the release notes to CHANGELOG.md
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+
+      - name: Commit and push CHANGELOG.md
+        run: |
+          node scripts/release-notes.js changelog CHANGELOG.md release-notes.md
+          git add CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "CHANGELOG.md already has $GITHUB_REF_NAME."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add the $GITHUB_REF_NAME release notes to CHANGELOG.md [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            echo "Push attempt $i failed, retrying..."
+            sleep 2
+          done
+          echo "::error::Could not push CHANGELOG.md after 3 attempts."
+          exit 1
 
   ios:
     name: Build the SideStore IPA
@@ -86,7 +129,7 @@ jobs:
       - run: npm ci
 
       - name: Test the release scripts
-        run: node --test scripts/sidestore-source.test.js scripts/app-config.test.js scripts/release-version.test.js
+        run: node --test scripts/sidestore-source.test.js scripts/app-config.test.js scripts/release-version.test.js scripts/release-notes.test.js
 
       - name: Set the version from the tag
         run: |
