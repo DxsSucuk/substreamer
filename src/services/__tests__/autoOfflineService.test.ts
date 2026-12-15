@@ -12,6 +12,17 @@ jest.mock('@react-native-community/netinfo', () => ({
   },
 }));
 
+// Read when autoOfflineService loads; the unsupported-build suite reloads it.
+let mockExtra: Record<string, unknown> = {};
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: {
+    get expoConfig() {
+      return { extra: mockExtra };
+    },
+  },
+}));
+
 jest.mock('expo-location', () => ({
   requestForegroundPermissionsAsync: jest.fn(),
   getForegroundPermissionsAsync: jest.fn(),
@@ -45,6 +56,7 @@ import { Linking, Platform } from 'react-native';
 import { autoOfflineStore } from '../../store/autoOfflineStore';
 import { offlineModeStore } from '../../store/offlineModeStore';
 import {
+  HOME_WIFI_SUPPORTED,
   startAutoOffline,
   stopAutoOffline,
   getCurrentSSID,
@@ -283,6 +295,87 @@ describe('home-wifi mode', () => {
     startAutoOffline();
     mockNetInfoCallback!({ type: 'wifi', details: { ssid: 'NetB' } });
     expect(mockSetOffline).toHaveBeenCalledWith(false);
+  });
+});
+
+describe('a build that cannot read the Wi-Fi name', () => {
+  type Loaded = {
+    service: typeof import('../autoOfflineService');
+    store: typeof autoOfflineStore;
+    offline: typeof offlineModeStore;
+  };
+  let loaded: Loaded;
+
+  // HOME_WIFI_SUPPORTED is fixed when the module loads, so load a separate copy
+  // with its own stores and NetInfo mock.
+  beforeEach(() => {
+    mockExtra = { wifiSsidAvailable: false };
+    jest.isolateModules(() => {
+      const netInfo = require('@react-native-community/netinfo').default;
+      netInfo.refresh.mockResolvedValue({ type: 'cellular', details: {} });
+      netInfo.fetch.mockResolvedValue({ type: 'cellular', details: {} });
+      loaded = {
+        service: require('../autoOfflineService'),
+        store: require('../../store/autoOfflineStore').autoOfflineStore,
+        offline: require('../../store/offlineModeStore').offlineModeStore,
+      };
+    });
+    mockExtra = {};
+  });
+
+  afterEach(() => {
+    loaded.service.stopAutoOffline();
+  });
+
+  it('defaults to supported', () => {
+    expect(HOME_WIFI_SUPPORTED).toBe(true);
+  });
+
+  it('reports home Wi-Fi mode as unsupported', () => {
+    expect(loaded.service.HOME_WIFI_SUPPORTED).toBe(false);
+  });
+
+  it('registers no listener for a persisted home Wi-Fi mode and stays online off Wi-Fi', async () => {
+    loaded.store.setState({ enabled: true, mode: 'home-wifi', homeSSIDs: ['Home'] });
+    loaded.service.startAutoOffline();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mockNetInfoCallback).toBeNull();
+    expect(mockAppStateCallback).toBeNull();
+    expect(loaded.offline.getState().offlineMode).toBe(false);
+  });
+
+  it('still runs Wi-Fi only mode', async () => {
+    loaded.store.setState({ enabled: true, mode: 'wifi-only' });
+    loaded.service.startAutoOffline();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(mockNetInfoCallback).not.toBeNull();
+    expect(loaded.offline.getState().offlineMode).toBe(true);
+  });
+
+  it('starts listening when the mode moves from home Wi-Fi to Wi-Fi only', () => {
+    loaded.store.setState({ enabled: true, mode: 'home-wifi', homeSSIDs: ['Home'] });
+    loaded.service.startAutoOffline();
+    expect(mockNetInfoCallback).toBeNull();
+
+    loaded.store.getState().setMode('wifi-only');
+    expect(mockNetInfoCallback).not.toBeNull();
+
+    mockNetInfoCallback!({ type: 'wifi', details: {} });
+    expect(loaded.offline.getState().offlineMode).toBe(false);
+  });
+
+  it('ignores network changes once the mode moves to home Wi-Fi', () => {
+    loaded.store.setState({ enabled: true, mode: 'wifi-only', homeSSIDs: ['Home'] });
+    loaded.service.startAutoOffline();
+    const listener = mockNetInfoCallback!;
+
+    loaded.store.getState().setMode('home-wifi');
+    expect(mockNetInfoCallback).toBeNull();
+
+    listener({ type: 'cellular', details: {} });
+    expect(loaded.offline.getState().offlineMode).toBe(false);
   });
 });
 

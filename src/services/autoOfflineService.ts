@@ -1,4 +1,5 @@
 import NetInfo, { type NetInfoState } from '@react-native-community/netinfo';
+import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import { Linking, Platform, type NativeEventSubscription } from 'react-native';
 import { onAppForeground } from '../utils/onAppForeground';
@@ -6,6 +7,16 @@ import { onAppForeground } from '../utils/onAppForeground';
 import { autoOfflineStore } from '../store/autoOfflineStore';
 import { offlineModeStore } from '../store/offlineModeStore';
 import { configureNetInfo } from './netInfoConfig';
+
+/**
+ * False on a build without the Wi-Fi info entitlement (the SideStore build): NetInfo
+ * reads no SSID there, so home Wi-Fi mode would go offline and never come back.
+ */
+export const HOME_WIFI_SUPPORTED = Constants.expoConfig?.extra?.wifiSsidAvailable !== false;
+
+function isUnsupportedMode(mode: string): boolean {
+  return !HOME_WIFI_SUPPORTED && mode === 'home-wifi';
+}
 
 let unsubscribeNetInfo: (() => void) | null = null;
 let unsubscribeStore: (() => void) | null = null;
@@ -19,6 +30,7 @@ function handleNetworkChange(state: NetInfoState): void {
   // user offline (and wedge playback) on a momentary blip. A genuine 'none'
   // still flows through as offline below.
   if (state.type === 'unknown') return;
+  if (isUnsupportedMode(mode)) return;
 
   if (mode === 'wifi-only') {
     const isOnline = state.type === 'wifi' || state.type === 'ethernet';
@@ -49,6 +61,7 @@ function handleNetworkChange(state: NetInfoState): void {
 
 function subscribe(): void {
   if (unsubscribeNetInfo) return;
+  if (isUnsupportedMode(autoOfflineStore.getState().mode)) return;
 
   unsubscribeNetInfo = NetInfo.addEventListener(handleNetworkChange);
 

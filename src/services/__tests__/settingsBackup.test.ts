@@ -8,7 +8,11 @@ jest.mock('../playerService', () => ({
 }));
 
 const mockCheckLocationPermission = jest.fn();
+let mockHomeWifiSupported = true;
 jest.mock('../autoOfflineService', () => ({
+  get HOME_WIFI_SUPPORTED() {
+    return mockHomeWifiSupported;
+  },
   checkLocationPermission: () => mockCheckLocationPermission(),
 }));
 
@@ -75,6 +79,7 @@ beforeEach(() => {
   mockApplyPlayerSettings.mockReset().mockResolvedValue(undefined);
   mockHasEqualizerPreset.mockReset().mockImplementation((n: string) => ['Flat', 'Rock'].includes(n));
   mockCheckLocationPermission.mockReset().mockResolvedValue(false);
+  mockHomeWifiSupported = true;
   mockChangeLanguage.mockReset().mockResolvedValue(undefined);
   mockGetInitialLocale.mockReset().mockReturnValue('de');
   musicCacheStore.getState().setMaxConcurrentDownloads(3);
@@ -339,6 +344,40 @@ describe('applySettingsSnapshot', () => {
       await applySettingsSnapshot(autoOffline({ enabled: true }), { sameServer: true });
 
       expect(autoOfflineStore.getState().enabled).toBe(false);
+    });
+
+    describe('on a build that cannot read the Wi-Fi name', () => {
+      beforeEach(() => {
+        mockHomeWifiSupported = false;
+        mockCheckLocationPermission.mockResolvedValue(true);
+      });
+
+      it('restores home Wi-Fi as Wi-Fi only, off, keeping the networks', async () => {
+        await applySettingsSnapshot(
+          autoOffline({ enabled: true, mode: 'home-wifi', homeSSIDs: ['Home'] }),
+          { sameServer: true },
+        );
+
+        expect(autoOfflineStore.getState()).toMatchObject({
+          enabled: false,
+          mode: 'wifi-only',
+          homeSSIDs: ['Home'],
+        });
+      });
+
+      it('maps the current home Wi-Fi mode when the snapshot has none', async () => {
+        autoOfflineStore.setState({ mode: 'home-wifi', enabled: false });
+
+        await applySettingsSnapshot(autoOffline({ enabled: true }), { sameServer: true });
+
+        expect(autoOfflineStore.getState()).toMatchObject({ enabled: false, mode: 'wifi-only' });
+      });
+
+      it('restores Wi-Fi only mode as saved', async () => {
+        await applySettingsSnapshot(autoOffline({ enabled: true, mode: 'wifi-only' }), { sameServer: true });
+
+        expect(autoOfflineStore.getState()).toMatchObject({ enabled: true, mode: 'wifi-only' });
+      });
     });
 
     it('rejects a non-string SSID list', async () => {

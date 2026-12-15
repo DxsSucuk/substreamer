@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  github:
+  android:
     name: Release pushed tag
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -66,3 +66,111 @@ jobs:
           name: ${{ github.ref_name }}
           body: ${{ steps.changelog.outputs.changes }}
           tag: ${{ github.ref_name }}
+
+  ios:
+    name: Build the SideStore IPA
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Test the release scripts
+        run: node --test scripts/sidestore-source.test.js scripts/app-config.test.js scripts/release-version.test.js
+
+      - name: Set the version from the tag
+        run: |
+          node scripts/release-version.js "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          node scripts/release-version.js "$GITHUB_REF_NAME"
+
+      - name: Check the tag fits the iOS version
+        run: |
+          if [ "$IOS_OK" != true ]; then
+            echo "::error::The iOS version is MAJ.MIN.(PATCH*1000+N), so the build number N after the dash must be 999 or less."
+            exit 1
+          fi
+
+      - name: Write the version into app.json (CI workspace only)
+        run: |
+          jq --arg v "$IOS_VERSION" --arg b "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            '.expo.version = $v | .expo.ios.buildNumber = $b' app.json > app.json.tmp
+          mv app.json.tmp app.json
+
+      - name: Build and package the unsigned IPA
+        run: |
+          echo "IPA_NAME=Substreamer-$IOS_VERSION.ipa" >> "$GITHUB_ENV"
+          SUBSTREAMER_IOS_IPA_PATH="$GITHUB_WORKSPACE/build/Substreamer-$IOS_VERSION.ipa" bash scripts/build-sidestore-ipa.sh
+
+      - name: Write the SideStore metadata
+        run: |
+          unzip -p "build/$IPA_NAME" Payload/substreamer.app/Info.plist > build/Info.plist
+          plutil -convert json -o build/Info.json build/Info.plist
+          jq --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$IPA_NAME" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson size "$(stat -f %z "build/$IPA_NAME")" \
+            '{
+              repository: $repo, headSHA: $sha,
+              bundleIdentifier: .CFBundleIdentifier,
+              version: .CFBundleShortVersionString, buildVersion: .CFBundleVersion,
+              date: $date, downloadURL: $url, size: $size, minOSVersion: .MinimumOSVersion,
+              privacy: with_entries(select((.key | test("^NS.*UsageDescription$")) and (.value | type == "string")))
+            }' build/Info.json > build/metadata.json
+          cat build/metadata.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-sidestore
+          path: |
+            build/${{ env.IPA_NAME }}
+            build/metadata.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish-ios:
+    name: Publish the IPA and the SideStore source
+    needs: [android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: sidestore-source
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_TAG: sidestore-source
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ios-sidestore
+          path: ios-sidestore
+
+      - name: Attach the IPA to the release
+        run: gh release upload "$GITHUB_REF_NAME" ios-sidestore/*.ipa --clobber
+
+      - name: Update the SideStore source
+        run: |
+          mkdir -p previous
+          if gh release view "$SOURCE_TAG" > /dev/null; then
+            gh release download "$SOURCE_TAG" --pattern source.json --dir previous
+            node scripts/sidestore-source.js upsert previous/source.json ios-sidestore/metadata.json source.json
+            gh release upload "$SOURCE_TAG" source.json --clobber
+          else
+            node scripts/sidestore-source.js upsert - ios-sidestore/metadata.json source.json
+            gh release create "$SOURCE_TAG" source.json --prerelease --title "SideStore source" \
+              --notes "Add https://github.com/$GITHUB_REPOSITORY/releases/download/$SOURCE_TAG/source.json as a source in SideStore."
+          fi

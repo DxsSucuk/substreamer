@@ -10,6 +10,7 @@ import { useThemedAlert } from '../../hooks/useThemedAlert';
 import { settingsStyles } from '../../styles/settingsStyles';
 import { BottomSheet } from '../BottomSheet';
 import {
+  HOME_WIFI_SUPPORTED,
   checkLocationPermission,
   openAppSettings,
   requestLocationPermission,
@@ -212,6 +213,7 @@ export function OfflineCard() {
                 label={t('wifiOnly')}
                 hint={t('wifiOnlyHint')}
                 onPress={() => handleModeSelect('wifi-only')}
+                isLast={!HOME_WIFI_SUPPORTED}
                 right={
                   autoMode === 'wifi-only' && (
                     <Ionicons name="checkmark-circle" size={22} color={colors.primary} />
@@ -219,17 +221,19 @@ export function OfflineCard() {
                 }
               />
 
-              <SettingsRow
-                label={t('homeWifi')}
-                hint={t('homeWifiHint')}
-                onPress={() => handleModeSelect('home-wifi')}
-                isLast={autoMode !== 'home-wifi' || !locationGranted || ssidReadFailed}
-                right={
-                  autoMode === 'home-wifi' && (
-                    <Ionicons name="checkmark-circle" size={22} color={colors.primary} />
-                  )
-                }
-              />
+              {HOME_WIFI_SUPPORTED && (
+                <SettingsRow
+                  label={t('homeWifi')}
+                  hint={t('homeWifiHint')}
+                  onPress={() => handleModeSelect('home-wifi')}
+                  isLast={autoMode !== 'home-wifi' || !locationGranted || ssidReadFailed}
+                  right={
+                    autoMode === 'home-wifi' && (
+                      <Ionicons name="checkmark-circle" size={22} color={colors.primary} />
+                    )
+                  }
+                />
+              )}
 
               {autoMode === 'home-wifi' && !locationGranted && (
                 <View style={styles.permissionWarning}>
