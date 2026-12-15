@@ -3,7 +3,6 @@
 # [8.1.9-6] - 2026-12-15
 
 - Add the v8.1.9-5 release notes to CHANGELOG.md
-- Add the v8.1.9-5 release notes to CHANGELOG.md
 - Write the release notes from the commits and add them to CHANGELOG.md
 - Point the Obtainium link at the new app id
 - Start iOS background transfers ahead of the download worker
