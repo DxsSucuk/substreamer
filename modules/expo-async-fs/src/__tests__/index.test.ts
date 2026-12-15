@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import ExpoAsyncFsModule from '../ExpoAsyncFsModule';
 import {
   listDirectoryAsync,
@@ -6,6 +8,8 @@ import {
   existsAsync,
   downloadFileAsyncWithProgress,
   addDownloadProgressListener,
+  startDownloadKeepAlive,
+  stopDownloadKeepAlive,
 } from '../index';
 
 
@@ -140,5 +144,43 @@ describe('addDownloadProgressListener', () => {
     subscription.remove();
 
     expect(mockRemove).toHaveBeenCalled();
+  });
+});
+
+describe('download keep-alive', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('starts natively on Android with the title, body and estimate', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.startDownloadKeepAlive.mockReturnValue(true);
+
+    expect(startDownloadKeepAlive('Title', 'Body', 52_920_000)).toBe(true);
+    expect(mockModule.startDownloadKeepAlive).toHaveBeenCalledWith('Title', 'Body', 52_920_000);
+  });
+
+  it('returns the native result of a start that failed', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.startDownloadKeepAlive.mockReturnValue(false);
+
+    expect(startDownloadKeepAlive('Title', 'Body', 0)).toBe(false);
+  });
+
+  it('stops natively on Android', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.stopDownloadKeepAlive.mockReturnValue(true);
+
+    expect(stopDownloadKeepAlive()).toBe(true);
+    expect(mockModule.stopDownloadKeepAlive).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a no-op returning false on iOS', () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+
+    expect(startDownloadKeepAlive('Title', 'Body', 1)).toBe(false);
+    expect(stopDownloadKeepAlive()).toBe(false);
+    expect(mockModule.startDownloadKeepAlive).not.toHaveBeenCalled();
+    expect(mockModule.stopDownloadKeepAlive).not.toHaveBeenCalled();
   });
 });

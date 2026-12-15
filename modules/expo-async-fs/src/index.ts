@@ -1,6 +1,7 @@
 import ExpoAsyncFsModule from './ExpoAsyncFsModule';
 
 import { type EventSubscription } from 'expo-modules-core';
+import { Platform } from 'react-native';
 
 export { type DownloadProgressEvent, type DirectoryEntry, type StatResult } from './ExpoAsyncFsModule';
 
@@ -97,4 +98,23 @@ export function addDownloadProgressListener(
   listener: (event: { downloadId: string; bytesWritten: number; totalBytes: number }) => void,
 ): EventSubscription {
   return ExpoAsyncFsModule.addListener('onDownloadProgress', listener);
+}
+
+/**
+ * Android only: keep the process running while downloads are queued, as a user-initiated
+ * data transfer job (API 34+) or a dataSync foreground service (API 29-33), showing an
+ * ongoing notification with `title` and `body`. Call it while the app is visible; the
+ * system can refuse a start from the background. Repeating it while running only refreshes
+ * `estimatedBytes` (API 34+). Returns whether the keep-alive is running. A no-op returning
+ * false on iOS.
+ */
+export function startDownloadKeepAlive(title: string, body: string, estimatedBytes: number): boolean {
+  if (Platform.OS !== 'android') return false;
+  return ExpoAsyncFsModule.startDownloadKeepAlive(title, body, estimatedBytes);
+}
+
+/** Android only: end the keep-alive and remove its notification. A no-op returning false on iOS. */
+export function stopDownloadKeepAlive(): boolean {
+  if (Platform.OS !== 'android') return false;
+  return ExpoAsyncFsModule.stopDownloadKeepAlive();
 }

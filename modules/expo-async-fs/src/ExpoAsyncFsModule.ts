@@ -37,6 +37,8 @@ interface ExpoAsyncFsNativeModule {
     headers: Record<string, string>,
   ): Promise<DownloadResult>;
   addListener(eventName: string, listener: (event: DownloadProgressEvent) => void): EventSubscription;
+  startDownloadKeepAlive(title: string, body: string, estimatedBytes: number): boolean;
+  stopDownloadKeepAlive(): boolean;
 }
 
 let module: ExpoAsyncFsNativeModule;
@@ -58,6 +60,8 @@ try {
     deleteDirectoryAsync: () => Promise.resolve(false),
     downloadFileAsyncWithProgress: () => Promise.resolve({ uri: '', bytes: 0 }),
     addListener: () => ({ remove: () => {} }),
+    startDownloadKeepAlive: () => false,
+    stopDownloadKeepAlive: () => false,
   } as unknown as ExpoAsyncFsNativeModule;
 }
 
