@@ -22,7 +22,7 @@ function isNoteworthy(subject) {
 }
 
 function releaseNotes({ version, date, subjects, compareUrl }) {
-  const changes = subjects.filter(isNoteworthy);
+  const changes = [...new Set(subjects)].filter(isNoteworthy);
   const bullets = changes.length > 0 ? changes.map((s) => `- ${s}`) : ['- No notable changes'];
   return [`# [${version}] - ${date}`, '', ...bullets, '', `**Full Changelog**: ${compareUrl}`, ''].join('\n');
 }

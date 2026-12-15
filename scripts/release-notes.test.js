@@ -53,3 +53,11 @@ test('a changelog with only a title gets the entry after it', () => {
   const entry = notes(['New change']);
   assert.equal(addToChangelog('# Changelog\n', entry), `# Changelog\n\n${entry}`);
 });
+
+test('a commit cherry-picked onto another branch is listed once', () => {
+  const entry = notes(['Add the v8.1.9-5 release notes', 'Add the v8.1.9-5 release notes', 'Other change']);
+  assert.deepEqual(entry.split('\n').filter((line) => line.startsWith('- ')), [
+    '- Add the v8.1.9-5 release notes',
+    '- Other change',
+  ]);
+});
