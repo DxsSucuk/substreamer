@@ -64,6 +64,7 @@ import { createShareStore } from './createShareStore';
 import { devOptionsStore } from './devOptionsStore';
 import { editShareStore } from './editShareStore';
 import { filterBarStore } from './filterBarStore';
+import { fullLibraryDownloadStore } from './fullLibraryDownloadStore';
 import { mbidSearchStore } from './mbidSearchStore';
 import { migrationGateStore } from './migrationGateStore';
 import { migrationStore } from './migrationStore';
@@ -244,6 +245,8 @@ export async function resetAllStores(): Promise<void> {
   // the teardown cannot fire recovery against a half-reset store. Clearing the caches
   // below re-initialises them, which re-arms the listeners against the empty caches.
   teardownMusicCache();
+  // Stops a full-library download from queueing the old account's albums through the wipe.
+  fullLibraryDownloadStore.getState().cancel();
   teardownImageCache();
   invalidateLyricsWrites();
   cancelLyricsPrefetch();

@@ -387,10 +387,13 @@ import { upsertSongs } from '../../db/repository/songs';
 import { markStarredSongs } from '../../db/repository/favorites';
 import { storageLimitStore } from '../../store/storageLimitStore';
 import { offlineModeStore } from '../../store/offlineModeStore';
+import { authStore } from '../../store/authStore';
+import { markLogoutPending } from '../../store/logoutPending';
+import { clearKvStorage } from '../../store/persistence';
 import { playbackSettingsStore } from '../../store/playbackSettingsStore';
 import { checkStorageLimit } from '../storageService';
-import { cacheSongCovers, ensureCached } from '../imageCacheService';
-import { getDownloadStreamUrl } from '../subsonicService';
+import { cacheSongCovers, ensureCached, resolveDisplayImage } from '../imageCacheService';
+import { ensureCoverArtAuth, getDownloadStreamUrl } from '../subsonicService';
 import { beginDownload, clearDownload } from '../downloadSpeedTracker';
 import {
   STARRED_SONGS_ITEM_ID,
@@ -566,6 +569,7 @@ beforeEach(() => {
     downloadMaxBitRate: null,
   } as any);
   (getDownloadStreamUrl as jest.Mock).mockReturnValue('https://example.com/stream');
+  authStore.setState({ isLoggedIn: true });
 
   initMusicCache();
 });
@@ -1327,6 +1331,107 @@ describe('enqueueSongDownload', () => {
     await enqueueSongDownload(makeChild('s1', { albumId: 'a1' }));
     // Detail already present → no redundant round-trip (mirrors backfill 'missing').
     expect(mockFetchAlbum).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Enqueue across a logout                                            */
+/* ------------------------------------------------------------------ */
+
+describe('an enqueue still awaiting when the user logs out', () => {
+  const loggedOut = async (): Promise<void> => {
+    authStore.setState({ isLoggedIn: false });
+  };
+  const queueInserts = (): number => persistenceMock.insertDownloadQueueItem.mock.calls.length;
+
+  it('queues no album whose detail fetch resolves after the logout', async () => {
+    const inserts = queueInserts();
+    mockFetchAlbum.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'album-x', name: 'X', song: [makeChild('x1', { albumId: 'album-x' })] };
+    });
+    await enqueueAlbumDownload('album-x');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+    expect(queueInserts()).toBe(inserts);
+  });
+
+  it('queues no album while the logout is still tearing down', async () => {
+    mockFetchAlbum.mockImplementation(async () => {
+      markLogoutPending();
+      return { id: 'album-x', name: 'X', song: [makeChild('x1', { albumId: 'album-x' })] };
+    });
+    try {
+      await enqueueAlbumDownload('album-x');
+      expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+    } finally {
+      clearKvStorage();
+    }
+  });
+
+  it('queues no album whose cover is still caching at the logout', async () => {
+    (ensureCached as jest.Mock).mockImplementationOnce(loggedOut);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-x', name: 'X', coverArt: 'cx', song: [makeChild('x1', { albumId: 'album-x' })],
+    });
+    await enqueueAlbumDownload('album-x');
+    expect(ensureCached).toHaveBeenCalledWith('cx');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('leaves a partial album untouched when its top-up fetch resolves after the logout', async () => {
+    seedItem('album-1', { type: 'album', songIds: ['t1'], expectedSongCount: 1 });
+    mockFetchAlbum.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'album-1', name: 'A', song: [makeChild('t1'), makeChild('t2')] };
+    });
+    await enqueueAlbumDownload('album-1');
+    expect(musicCacheStore.getState().cachedItems['album-1'].expectedSongCount).toBe(1);
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no top-up whose cover is still caching at the logout', async () => {
+    seedItem('album-1', { type: 'album', songIds: ['t1'], expectedSongCount: 1 });
+    (ensureCached as jest.Mock).mockImplementationOnce(loggedOut);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-1', name: 'A', coverArt: 'c1', song: [makeChild('t1'), makeChild('t2')],
+    });
+    await enqueueAlbumDownload('album-1');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no playlist whose fetch resolves after the logout', async () => {
+    mockFetchPlaylist.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'pl-x', name: 'P', entry: [makeChild('x1')] };
+    });
+    await enqueuePlaylistDownload('pl-x');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no song whose cover resolves after the logout', async () => {
+    (resolveDisplayImage as jest.Mock).mockImplementationOnce(async () => {
+      await loggedOut();
+      return { coverArtId: 'c', uri: null, isRemote: false };
+    });
+    await enqueueSongDownload(makeChild('s1'));
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('records no song item for a song already on disk when the logout lands first', async () => {
+    seedSong(makeCachedSong('s1', { albumId: 'a1' }));
+    (resolveDisplayImage as jest.Mock).mockImplementationOnce(async () => {
+      await loggedOut();
+      return { coverArtId: 'c', uri: null, isRemote: false };
+    });
+    await enqueueSongDownload(makeChild('s1', { albumId: 'a1' }));
+    expect(musicCacheStore.getState().cachedItems['song:s1']).toBeUndefined();
+  });
+
+  it('queues no starred songs when the logout lands during the auth check', async () => {
+    await seedStarred([makeChild('s1')]);
+    (ensureCoverArtAuth as jest.Mock).mockImplementationOnce(loggedOut);
+    await enqueueStarredSongsDownload();
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
   });
 });
 
@@ -2258,6 +2363,61 @@ describe('resumeIfSpaceAvailable', () => {
   it('attempts processing when storage available', async () => {
     mockCheckStorageLimit.mockReturnValue(false);
     resumeIfSpaceAvailable();
+  });
+
+  describe('at launch, after the music cache init', () => {
+    const queueItem = (queueId: string, status: 'queued' | 'downloading', position: number) => {
+      seedQueuePayload(queueId, [makeChild(`${queueId}-t1`, { albumId: queueId })]);
+      return {
+        queueId,
+        itemId: queueId,
+        type: 'album',
+        name: queueId,
+        status,
+        totalSongs: 1,
+        completedSongs: 0,
+        addedAt: position,
+        queuePosition: position,
+      };
+    };
+    const statuses = () => musicCacheStore.getState().downloadQueue.map((q) => q.status);
+
+    beforeEach(() => {
+      mockListDirectoryAsync.mockResolvedValue([]);
+      // Hold every transfer open so the worker count is observable.
+      mockDownloadFileAsyncWithProgress.mockImplementation(() => new Promise(() => {}));
+    });
+    afterEach(() => {
+      haltDownloadWorkers();
+    });
+
+    it('starts a queue that holds only queued items, which the init leaves parked', async () => {
+      musicCacheStore.setState({
+        downloadQueue: [queueItem('q1', 'queued', 1), queueItem('q2', 'queued', 2)],
+      } as any);
+
+      await deferredMusicCacheInit();
+      await settleDbWrites();
+      expect(statuses()).toEqual(['queued', 'queued']);
+
+      resumeIfSpaceAvailable();
+      await settleDbWrites();
+      expect(statuses()).toEqual(['downloading', 'queued']);
+      expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no second worker when the init already recovered a stalled item', async () => {
+      musicCacheStore.setState({
+        downloadQueue: [queueItem('q1', 'downloading', 1), queueItem('q2', 'queued', 2)],
+      } as any);
+
+      await deferredMusicCacheInit();
+      resumeIfSpaceAvailable();
+      await settleDbWrites();
+
+      expect(statuses()).toEqual(['downloading', 'queued']);
+      expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

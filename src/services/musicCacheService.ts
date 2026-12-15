@@ -39,7 +39,9 @@ import { beginDownload, clearDownload } from './downloadSpeedTracker';
 import { isErrorDocument, isUsableAudioFile } from './downloadResponseGuard';
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
 import { queueLyricsPrefetch } from './lyricsPrefetchService';
+import { authStore } from '../store/authStore';
 import { favoritesStore } from '../store/favoritesStore';
+import { isLogoutPending } from '../store/logoutPending';
 import { cancelLyricsPrefetch } from '../store/lyricsStore';
 import { storageLimitStore } from '../store/storageLimitStore';
 import {
@@ -881,6 +883,14 @@ async function ensureCoverBeforeBinary(
   }
 }
 
+/**
+ * True once a logout has started or finished. An enqueue checks it after its awaits, so
+ * a request still in flight when the user logged out writes nothing for the old account.
+ */
+function sessionEnded(): boolean {
+  return isLogoutPending() || !authStore.getState().isLoggedIn;
+}
+
 export async function enqueueAlbumDownload(
   albumId: string,
   opts?: { awaitCover?: boolean },
@@ -897,6 +907,7 @@ export async function enqueueAlbumDownload(
 
   await ensureCoverArtAuth();
   const album = await fetchAlbumDetail(albumId, { force: true });
+  if (sessionEnded()) return;
   if (!album?.song?.length) {
     if (isTopUp) {
       processingOverlayStore.getState().showError(i18n.t('failedToLoadAlbum'));
@@ -955,6 +966,7 @@ export async function enqueueAlbumDownload(
     // the grid renders and resolves on OpenSubsonic servers.
     const topUpCover = coverArtForAlbum(album);
     await ensureCoverBeforeBinary(topUpCover, awaitCover);
+    if (sessionEnded()) return;
     void cacheSongCovers(missingSongs);
 
     musicCacheStore.getState().enqueueTopUp(
@@ -975,6 +987,7 @@ export async function enqueueAlbumDownload(
 
   const albumCover = coverArtForAlbum(album);
   await ensureCoverBeforeBinary(albumCover, awaitCover);
+  if (sessionEnded()) return;
   void cacheSongCovers(album.song ?? []);
 
   musicCacheStore.getState().enqueue(
@@ -1012,6 +1025,7 @@ export async function enqueuePlaylistDownload(
   // Cover art keys off the playlist's `coverArt` value (see coverArtId.ts).
   const playlistCover = coverArtForPlaylist(playlist);
   await ensureCoverBeforeBinary(playlistCover, awaitCover);
+  if (sessionEnded()) return;
   void cacheSongCovers(playlist.entry ?? []);
 
   musicCacheStore.getState().enqueue(
@@ -1077,6 +1091,7 @@ export async function enqueueSongDownload(song: Child): Promise<void> {
     // served with HTTP 200). Only short-circuit when the file on disk is usable
     // audio; otherwise fall through and re-download so the bad file is replaced.
     if (await isUsableAudioFile(resolveSongFile(existing).uri)) {
+      if (sessionEnded()) return;
       musicCacheStore.getState().upsertCachedSong(
         { ...existing, ...promotedSongFieldsFromChild(song) },
         song,
@@ -1103,6 +1118,7 @@ export async function enqueueSongDownload(song: Child): Promise<void> {
     }
   }
 
+  if (sessionEnded()) return;
   // Re-check after the awaits (see enqueueAlbumDownload) — avoid a duplicate row.
   if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === itemId)) return;
 
@@ -2501,6 +2517,7 @@ export async function enqueueStarredSongsDownload(): Promise<void> {
   if (songs.length === 0) return;
 
   await ensureCoverArtAuth();
+  if (sessionEnded()) return;
   void cacheSongCovers(songs);
 
   // Ensure the parent-album detail of each favorited song is cached so the album
