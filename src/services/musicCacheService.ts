@@ -42,6 +42,11 @@ import {
   requestDownloadKeepAlive,
 } from './downloadKeepAliveService';
 import { beginDownload, clearDownload } from './downloadSpeedTracker';
+import {
+  resetIosBackgroundDownloads,
+  startIosBackgroundDownloads,
+  stopIosBackgroundDownloads,
+} from './iosBackgroundDownloadScheduler';
 import { isErrorDocument, isUsableAudioFile } from './downloadResponseGuard';
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
 import { queueLyricsPrefetch } from './lyricsPrefetchService';
@@ -165,6 +170,12 @@ function cachedFileMatchesSetting(
   return existing.suffix === getTrackFileExtension(track);
 }
 
+/** Whether a queued song still has to be downloaded under the current download format. */
+function songNeedsTransfer(song: Child): boolean {
+  const existing = musicCacheStore.getState().cachedSongs[song.id];
+  return !existing || !cachedFileMatchesSetting(existing, song);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Module state                                                       */
 /* ------------------------------------------------------------------ */
@@ -261,6 +272,7 @@ export function initMusicCache(): void {
         void forceRecoverDownloadsAsync().then(() => processQueue());
       });
     }
+    startIosBackgroundDownloads({ shouldTransfer: songNeedsTransfer, headers: DOWNLOAD_HEADERS });
   } catch (e) {
     // eslint-disable-next-line no-console
     console.warn(
@@ -280,6 +292,7 @@ export function teardownMusicCache(): void {
   // Logout does not halt a running worker. The keep-alive stops here, and cannot restart
   // while the logout is pending or once nobody is logged in.
   endDownloadKeepAlive();
+  stopIosBackgroundDownloads();
   appStateSubscription?.remove();
   appStateSubscription = null;
   offlineSubscription?.();
@@ -806,6 +819,7 @@ export function haltDownloadWorkers(): void {
   processingId++;
   isProcessing = false;
   musicCacheStore.setState({ downloadQueue: [] });
+  resetIosBackgroundDownloads();
   cancelLyricsPrefetch();
 }
 

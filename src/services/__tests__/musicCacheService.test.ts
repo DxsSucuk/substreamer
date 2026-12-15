@@ -118,6 +118,12 @@ jest.mock('../downloadSpeedTracker', () => ({
   clearDownload: jest.fn(),
 }));
 
+jest.mock('../iosBackgroundDownloadScheduler', () => ({
+  resetIosBackgroundDownloads: jest.fn(),
+  startIosBackgroundDownloads: jest.fn(),
+  stopIosBackgroundDownloads: jest.fn(),
+}));
+
 jest.mock('../imageCacheService', () => ({
   ensureCached: jest.fn().mockResolvedValue(undefined),
   cacheSongCovers: jest.fn().mockResolvedValue(undefined),
@@ -445,13 +451,18 @@ import {
 
 import type { Child } from '../subsonicService';
 import { migrationGateStore } from '../../store/migrationGateStore';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import {
   requestDownloadKeepAlive,
   resetDownloadKeepAliveForTests,
 } from '../downloadKeepAliveService';
 import { fullLibraryDownloadStore } from '../../store/fullLibraryDownloadStore';
 import { settleDbWrites } from '../../test-utils/settleDbWrites';
+import {
+  resetIosBackgroundDownloads,
+  startIosBackgroundDownloads,
+  stopIosBackgroundDownloads,
+} from '../iosBackgroundDownloadScheduler';
 
 const mockCheckStorageLimit = checkStorageLimit as jest.Mock;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -4555,5 +4566,77 @@ describe('Android download keep-alive', () => {
     expect(starts()).toBe(1);
     expect(stops()).toBe(1);
     initMusicCache();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  iOS background downloads                                           */
+/* ------------------------------------------------------------------ */
+
+describe('iOS background downloads', () => {
+  const startOptions = () => jest.mocked(startIosBackgroundDownloads).mock.calls.at(-1)![0];
+
+  beforeEach(() => {
+    (Platform as { OS: string }).OS = 'ios';
+  });
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = 'android';
+    playbackSettingsStore.setState({ downloadFormat: 'raw' } as any);
+  });
+
+  it('starts the scheduler from initMusicCache with the download headers', () => {
+    teardownMusicCache();
+    jest.mocked(startIosBackgroundDownloads).mockClear();
+
+    initMusicCache();
+
+    expect(startIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+    expect(startOptions().headers).toEqual({ 'User-Agent': APP_USER_AGENT });
+  });
+
+  it('transfers only songs not already downloaded in the current format', () => {
+    teardownMusicCache();
+    initMusicCache();
+    const { shouldTransfer } = startOptions();
+    playbackSettingsStore.setState({ downloadFormat: 'mp3' } as any);
+    seedSong(makeCachedSong('ios-mp3', { suffix: 'mp3' }));
+    seedSong(makeCachedSong('ios-flac', { suffix: 'flac' }));
+
+    expect(shouldTransfer(makeChild('ios-new'))).toBe(true);
+    expect(shouldTransfer(makeChild('ios-mp3'))).toBe(false);
+    expect(shouldTransfer(makeChild('ios-flac'))).toBe(true);
+  });
+
+  it('stops the scheduler at teardown and resets it when the workers halt', () => {
+    jest.mocked(stopIosBackgroundDownloads).mockClear();
+    jest.mocked(resetIosBackgroundDownloads).mockClear();
+
+    teardownMusicCache();
+    expect(stopIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+    initMusicCache();
+
+    haltDownloadWorkers();
+    expect(resetIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an error document taken from the background session, and fetches the song again', async () => {
+    mockFileExists = true;
+    mockFileSize = 220;
+    mockFileHeadBytes = new TextEncoder().encode('{"subsonic-response":{"status":"failed"');
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-ios-errdoc',
+      name: 'X',
+      song: [makeChild('ios-errdoc-t1', { albumId: 'album-ios-errdoc' })],
+    });
+
+    await enqueueAlbumDownload('album-ios-errdoc');
+    await waitForQueueIdle();
+
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(2);
+    expect(mockDownloadFileAsyncWithProgress.mock.calls.map((call) => call[2]))
+      .toEqual(['ios-errdoc-t1', 'ios-errdoc-t1']);
+    expect(musicCacheStore.getState().cachedSongs['ios-errdoc-t1']).toBeUndefined();
   });
 });
