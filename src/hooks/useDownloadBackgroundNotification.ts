@@ -49,14 +49,14 @@ export function useDownloadBackgroundNotification() {
       const hasActive = hasActiveDownloads();
       if (next === 'active' && hasActive) requestNotificationPermissionOnce();
 
-      if (next === 'background' && hasActive) {
+      // On Android the native download keep-alive shows its own notification.
+      if (next === 'background' && hasActive && Platform.OS !== 'android') {
         if (!(await hasNotificationPermission())) return;
 
         notificationId.current = await Notifications.scheduleNotificationAsync({
           content: {
             title: t('downloadsInProgress'),
             body: t('downloadsInProgressBody'),
-            ...(Platform.OS === 'android' && { channelId: CHANNEL_ID }),
           },
           trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 1 },
         });

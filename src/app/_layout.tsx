@@ -87,6 +87,7 @@ import {
   initMusicCache,
   resumeIfSpaceAvailable,
 } from '../services/musicCacheService';
+import { requestDownloadKeepAlive } from '../services/downloadKeepAliveService';
 import { initPlayer, removeNonDownloadedTracks, restorePersistedQueueAfterBoot } from '../services/playerService';
 import { refreshHeadlessMediaSnapshot } from '../services/headlessMediaService';
 import { flushPersistedQueue } from '../services/queuePersistenceService';
@@ -250,6 +251,11 @@ export async function runDeferredStartup(getCancelled: () => boolean): Promise<v
   // Re-checks the storage limit and starts the download queue if there is room.
   // deferredMusicCacheInit restarts it only after recovering a stalled item.
   await stage('resumeIfSpaceAvailable', () => { resumeIfSpaceAvailable(); });
+  if (getCancelled()) return;
+
+  // A launch with queued downloads starts the Android keep-alive here: the foreground
+  // handler only fires on a change to 'active', which a launch may not report.
+  await stage('downloadKeepAlive', () => { requestDownloadKeepAlive(); });
   if (getCancelled()) return;
 
   // Auto-backup serializes the full scrobble history + writes files — pure,

@@ -867,6 +867,7 @@
   "failedToLoadArtistSongs": "Failed to load {{artist}} songs",
   "downloadsInProgress": "Downloads in Progress",
   "downloadsInProgressBody": "Return to Substreamer within a few minutes to avoid download interruption.",
+  "downloadsKeepAliveBody": "Downloads continue while the app is in the background.",
   "librarySyncingInProgress": "Library sync in progress",
   "librarySyncingInProgressBody": "Substreamer is caching album details in the background.",
   "syncingSongs": "Syncing songs",

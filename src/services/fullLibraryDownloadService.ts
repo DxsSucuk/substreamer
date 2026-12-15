@@ -18,6 +18,7 @@ import { refreshPlaylistLibrary } from './normalizedLibrarySync';
 import { getDb } from '../store/persistence/db';
 import { listAlbumIds } from '../db/repository/albums';
 import { listPlaylistIds } from '../db/repository/playlists';
+import { requestDownloadKeepAlive } from './downloadKeepAliveService';
 import { enqueueAlbumDownload, enqueuePlaylistDownload } from './musicCacheService';
 
 /** True when the server is reachable and the user isn't in offline mode. */
@@ -40,6 +41,8 @@ export async function enqueueFullLibraryDownload(): Promise<void> {
   if (!canDownloadFullLibrary()) return;
 
   store.start();
+  // The run counts as download work from here, before its first album is queued.
+  requestDownloadKeepAlive();
   const { runId } = fullLibraryDownloadStore.getState();
   // False once this run is stopped or a newer run has started, even while an
   // album fetch of this run is still awaiting.

@@ -15,6 +15,9 @@ jest.mock('../services/imageCacheService', () => ({
   deferredImageCacheInit: jest.fn().mockResolvedValue(undefined),
   recoverStalledImageDownloads: jest.fn().mockResolvedValue(undefined),
 }));
+jest.mock('../services/downloadKeepAliveService', () => ({
+  requestDownloadKeepAlive: jest.fn(),
+}));
 jest.mock('../utils/runWhenIdle', () => ({ runWhenIdle: jest.fn() }));
 jest.mock('@shopify/flash-list', () => ({}));
 jest.mock('react-native-bootsplash', () => ({}));
@@ -24,11 +27,13 @@ jest.mock('../hooks/useMigrationGateBackgroundNotification', () => ({}));
 
 import { runDeferredStartup } from '../app/_layout';
 import { deferredMusicCacheInit, resumeIfSpaceAvailable } from '../services/musicCacheService';
+import { requestDownloadKeepAlive } from '../services/downloadKeepAliveService';
 
 describe('runDeferredStartup', () => {
   beforeEach(() => {
     jest.mocked(deferredMusicCacheInit).mockClear();
     jest.mocked(resumeIfSpaceAvailable).mockClear();
+    jest.mocked(requestDownloadKeepAlive).mockClear();
   });
 
   it('resumes the download queue once, after the music cache init', async () => {
@@ -40,6 +45,14 @@ describe('runDeferredStartup', () => {
       .toBeGreaterThan(jest.mocked(deferredMusicCacheInit).mock.invocationCallOrder[0]);
   });
 
+  it('requests the download keep-alive once, after the queue resumes', async () => {
+    await runDeferredStartup(() => false);
+
+    expect(requestDownloadKeepAlive).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(requestDownloadKeepAlive).mock.invocationCallOrder[0])
+      .toBeGreaterThan(jest.mocked(resumeIfSpaceAvailable).mock.invocationCallOrder[0]);
+  });
+
   it('does not resume the queue when startup is cancelled during the music cache init', async () => {
     let cancelled = false;
     jest.mocked(deferredMusicCacheInit).mockImplementationOnce(async () => { cancelled = true; });
@@ -47,5 +60,6 @@ describe('runDeferredStartup', () => {
     await runDeferredStartup(() => cancelled);
 
     expect(resumeIfSpaceAvailable).not.toHaveBeenCalled();
+    expect(requestDownloadKeepAlive).not.toHaveBeenCalled();
   });
 });
