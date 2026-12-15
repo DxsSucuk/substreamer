@@ -40,6 +40,13 @@ export async function enqueueFullLibraryDownload(): Promise<void> {
   if (!canDownloadFullLibrary()) return;
 
   store.start();
+  const { runId } = fullLibraryDownloadStore.getState();
+  // False once this run is stopped or a newer run has started, even while an
+  // album fetch of this run is still awaiting.
+  const isCurrent = () => {
+    const s = fullLibraryDownloadStore.getState();
+    return s.active && s.runId === runId;
+  };
   let failed = 0;
   let total = 0;
   try {
@@ -69,27 +76,30 @@ export async function enqueueFullLibraryDownload(): Promise<void> {
     // download; the image queue fetches covers in parallel and they're
     // purge-protected, so the offline copy still completes.
     for (const albumId of albumIds) {
-      if (!fullLibraryDownloadStore.getState().active) return; // cancelled
+      if (!isCurrent()) return; // cancelled
       await enqueueAlbumDownload(albumId, { awaitCover: false }).catch(() => { failed += 1; });
+      if (!isCurrent()) return;
       fullLibraryDownloadStore.getState().incAlbum();
     }
 
     // Playlists last — their songs are mostly already cached from the albums.
     for (const playlistId of playlistIds) {
-      if (!fullLibraryDownloadStore.getState().active) return; // cancelled
+      if (!isCurrent()) return; // cancelled
       await enqueuePlaylistDownload(playlistId, { awaitCover: false }).catch(() => { failed += 1; });
+      if (!isCurrent()) return;
       fullLibraryDownloadStore.getState().incPlaylist();
     }
 
-    if (failed > 0) {
+    if (failed > 0 && isCurrent()) {
       fullLibraryDownloadStore.getState().fail(
         i18n.t('downloadFullLibraryPartial', { failed, total }),
       );
     }
   } catch {
     // Preparing failed (or an unexpected error) — couldn't queue the library.
-    fullLibraryDownloadStore.getState().fail(i18n.t('downloadFullLibraryFailed'));
+    if (isCurrent()) fullLibraryDownloadStore.getState().fail(i18n.t('downloadFullLibraryFailed'));
   } finally {
-    fullLibraryDownloadStore.getState().finish();
+    // A newer run owns the progress state; leave it alone.
+    if (fullLibraryDownloadStore.getState().runId === runId) fullLibraryDownloadStore.getState().finish();
   }
 }

@@ -112,4 +112,85 @@ describe('enqueueFullLibraryDownload', () => {
     // First album enqueued; cancel halts the loop before a2 / playlists.
     expect(calls).toEqual(['a:a1']);
   });
+
+  describe('a run stopped while an album fetch is still awaiting', () => {
+    function holdFirstAlbum() {
+      let release!: () => void;
+      mockEnqueueAlbum.mockImplementationOnce((id: string) => {
+        calls.push(`a:${id}`);
+        return new Promise<void>((resolve) => { release = resolve; });
+      });
+      return () => release();
+    }
+
+    it('queues nothing more after a new run has started', async () => {
+      const release = holdFirstAlbum();
+      const first = enqueueFullLibraryDownload();
+      await new Promise(setImmediate);
+      fullLibraryDownloadStore.getState().cancel();
+
+      mockAlbumsState = [{ id: 'b1' }];
+      mockPlaylistsState = [];
+      const second = enqueueFullLibraryDownload();
+      await second;
+      expect(calls).toEqual(['a:a1', 'a:b1']);
+
+      fullLibraryDownloadStore.getState().start();
+      release();
+      await first;
+      expect(calls).toEqual(['a:a1', 'a:b1']);
+    });
+
+    it('stops between playlists too', async () => {
+      mockAlbumsState = [];
+      mockPlaylistsState = [{ id: 'p1' }, { id: 'p2' }];
+      let release!: () => void;
+      mockEnqueuePlaylist.mockImplementationOnce((id: string) => {
+        calls.push(`p:${id}`);
+        return new Promise<void>((resolve) => { release = resolve; });
+      });
+      const run = enqueueFullLibraryDownload();
+      await new Promise(setImmediate);
+      fullLibraryDownloadStore.getState().cancel();
+      fullLibraryDownloadStore.getState().start();
+      release();
+      await run;
+      expect(calls).toEqual(['p:p1']);
+      expect(fullLibraryDownloadStore.getState().playlistsQueued).toBe(0);
+    });
+
+    it('reports a failed preparation only for the current run', async () => {
+      mockFetchAllPlaylists.mockRejectedValueOnce(new Error('offline'));
+      await enqueueFullLibraryDownload();
+      expect(fullLibraryDownloadStore.getState().error).toBe(
+        "Couldn't prepare the full-library download. Check your connection and try again.",
+      );
+
+      fullLibraryDownloadStore.getState().clearError();
+      let reject!: (e: Error) => void;
+      mockFetchAllPlaylists.mockImplementationOnce(() => new Promise((_r, rej) => { reject = rej; }));
+      const run = enqueueFullLibraryDownload();
+      await new Promise(setImmediate);
+      fullLibraryDownloadStore.getState().cancel();
+      reject(new Error('offline'));
+      await run;
+      expect(fullLibraryDownloadStore.getState().error).toBeNull();
+    });
+
+    it('does not end the newer run when it finishes', async () => {
+      const release = holdFirstAlbum();
+      const first = enqueueFullLibraryDownload();
+      await new Promise(setImmediate);
+      fullLibraryDownloadStore.getState().cancel();
+
+      fullLibraryDownloadStore.getState().start();
+      fullLibraryDownloadStore.getState().setTotals(5, 0);
+      release();
+      await first;
+
+      expect(fullLibraryDownloadStore.getState().active).toBe(true);
+      expect(fullLibraryDownloadStore.getState().albumsTotal).toBe(5);
+      expect(fullLibraryDownloadStore.getState().albumsQueued).toBe(0);
+    });
+  });
 });
