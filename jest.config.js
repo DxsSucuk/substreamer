@@ -74,6 +74,7 @@ module.exports = {
   ],
   collectCoverageFrom: [
     'modules/expo-async-fs/src/index.ts',
+    'modules/expo-async-fs/src/backgroundDownloader.ts',
     'modules/expo-backup-exclusions/src/index.ts',
     'modules/expo-gzip/src/index.ts',
     'modules/expo-move-to-back/src/index.ts',

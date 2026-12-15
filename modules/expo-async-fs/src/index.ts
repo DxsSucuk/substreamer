@@ -3,7 +3,20 @@ import ExpoAsyncFsModule from './ExpoAsyncFsModule';
 import { type EventSubscription } from 'expo-modules-core';
 import { Platform } from 'react-native';
 
+import {
+  addBackgroundDownloadProgressListener,
+  consumeBackgroundDownload,
+} from './backgroundDownloader';
+
 export { type DownloadProgressEvent, type DirectoryEntry, type StatResult } from './ExpoAsyncFsModule';
+export {
+  backgroundDownloadCount,
+  primeBackgroundDownloads,
+  resetBackgroundDownloads,
+  setBackgroundDownloadFormat,
+  stopBackgroundDownloads,
+  type BackgroundDownloadRequest,
+} from './backgroundDownloader';
 
 /**
  * List directory contents asynchronously on a native background thread.
@@ -80,6 +93,8 @@ export function getDirectorySizeAsync(uri: string): Promise<number> {
  * Download a file on the native layer with progress events, sending
  * `headers` with the request.
  * Returns the destination URI and total bytes written.
+ * On iOS it runs on the background download session, so it continues while the app is
+ * suspended (see `backgroundDownloader.ts`).
  */
 export function downloadFileAsyncWithProgress(
   url: string,
@@ -87,6 +102,9 @@ export function downloadFileAsyncWithProgress(
   downloadId: string,
   headers: Record<string, string>,
 ): Promise<{ uri: string; bytes: number }> {
+  if (Platform.OS === 'ios') {
+    return consumeBackgroundDownload(url, destinationUri, downloadId, headers);
+  }
   return ExpoAsyncFsModule.downloadFileAsyncWithProgress(url, destinationUri, downloadId, headers);
 }
 
@@ -97,6 +115,7 @@ export function downloadFileAsyncWithProgress(
 export function addDownloadProgressListener(
   listener: (event: { downloadId: string; bytesWritten: number; totalBytes: number }) => void,
 ): EventSubscription {
+  if (Platform.OS === 'ios') return addBackgroundDownloadProgressListener(listener);
   return ExpoAsyncFsModule.addListener('onDownloadProgress', listener);
 }
 

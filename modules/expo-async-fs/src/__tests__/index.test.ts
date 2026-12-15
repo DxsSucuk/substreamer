@@ -2,6 +2,10 @@ import { Platform } from 'react-native';
 
 import ExpoAsyncFsModule from '../ExpoAsyncFsModule';
 import {
+  addBackgroundDownloadProgressListener,
+  consumeBackgroundDownload,
+} from '../backgroundDownloader';
+import {
   listDirectoryAsync,
   getDirectorySizeAsync,
   statAsync,
@@ -12,6 +16,10 @@ import {
   stopDownloadKeepAlive,
 } from '../index';
 
+jest.mock('../backgroundDownloader', () => ({
+  addBackgroundDownloadProgressListener: jest.fn(),
+  consumeBackgroundDownload: jest.fn(),
+}));
 
 const mockModule = jest.mocked(ExpoAsyncFsModule);
 
@@ -95,6 +103,14 @@ describe('existsAsync', () => {
 });
 
 describe('downloadFileAsyncWithProgress', () => {
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('passes url, destinationUri, downloadId and headers to native', async () => {
     const expected = { uri: 'file:///dest/song.mp3', bytes: 5000 };
     mockModule.downloadFileAsyncWithProgress.mockResolvedValue(expected);
@@ -122,9 +138,39 @@ describe('downloadFileAsyncWithProgress', () => {
       downloadFileAsyncWithProgress('https://fail.com/x', 'file:///dest', 'dl-002', {}),
     ).rejects.toThrow('Network error');
   });
+
+  it('runs on the background download session on iOS', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const expected = { uri: 'file:///dest/song.mp3', bytes: 5000 };
+    jest.mocked(consumeBackgroundDownload).mockResolvedValue(expected);
+
+    const result = await downloadFileAsyncWithProgress(
+      'https://server.com/song.mp3',
+      'file:///dest/song.mp3',
+      'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
+    );
+
+    expect(consumeBackgroundDownload).toHaveBeenCalledWith(
+      'https://server.com/song.mp3',
+      'file:///dest/song.mp3',
+      'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
+    );
+    expect(mockModule.downloadFileAsyncWithProgress).not.toHaveBeenCalled();
+    expect(result).toEqual(expected);
+  });
 });
 
 describe('addDownloadProgressListener', () => {
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('subscribes to onDownloadProgress events', () => {
     const listener = jest.fn();
     const mockSubscription = { remove: jest.fn() };
@@ -144,6 +190,17 @@ describe('addDownloadProgressListener', () => {
     subscription.remove();
 
     expect(mockRemove).toHaveBeenCalled();
+  });
+
+  it('listens to the background download session on iOS', () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const listener = jest.fn();
+    const mockSubscription = { remove: jest.fn() };
+    jest.mocked(addBackgroundDownloadProgressListener).mockReturnValue(mockSubscription);
+
+    expect(addDownloadProgressListener(listener)).toBe(mockSubscription);
+    expect(addBackgroundDownloadProgressListener).toHaveBeenCalledWith(listener);
+    expect(mockModule.addListener).not.toHaveBeenCalled();
   });
 });
 
