@@ -1,0 +1,172 @@
+diff --git a/node_modules/@kesha-antonov/react-native-background-downloader/ios/RNBackgroundDownloader.mm b/node_modules/@kesha-antonov/react-native-background-downloader/ios/RNBackgroundDownloader.mm
+index 6a6828f..6e7596f 100644
+--- a/node_modules/@kesha-antonov/react-native-background-downloader/ios/RNBackgroundDownloader.mm
++++ b/node_modules/@kesha-antonov/react-native-background-downloader/ios/RNBackgroundDownloader.mm
+@@ -4,6 +4,8 @@
+ #import <MMKV/MMKV.h>
+ #import <React/RCTBridge.h>
+ #import <React/RCTUtils.h>
++#import <CommonCrypto/CommonDigest.h>
++#import <Security/Security.h>
+ 
+ #ifdef RCT_NEW_ARCH_ENABLED
+ #import <RNBackgroundDownloaderSpec/RNBackgroundDownloaderSpec.h>
+@@ -60,6 +62,45 @@ static const NSUInteger kPartCopyChunkBytes = 4 * 1024 * 1024;
+ #define DLogStatic( taskId, s, ... ) do { } while(0)
+ #endif
+ 
++// Substreamer: the certificates the user trusted for self-signed servers, as the app's
++// expo-ssl-trust module stores them: JSON { host: { sha256Fingerprint } }. nil when empty.
++static NSDictionary *SubstreamerTrustedCertificates(void) {
++    NSData *data = [[NSUserDefaults standardUserDefaults] dataForKey:@"expo_ssl_trust_store"];
++    if (data == nil) {
++        return nil;
++    }
++    id entries = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
++    if (![entries isKindOfClass:[NSDictionary class]] || [entries count] == 0) {
++        return nil;
++    }
++    return entries;
++}
++
++// Substreamer: the leaf certificate's SHA-256 as colon-separated uppercase hex, the format
++// expo-ssl-trust stores.
++static NSString *SubstreamerLeafFingerprint(SecTrustRef serverTrust) {
++    CFArrayRef chain = SecTrustCopyCertificateChain(serverTrust);
++    if (chain == NULL) {
++        return nil;
++    }
++    NSMutableString *fingerprint = nil;
++    if (CFArrayGetCount(chain) > 0) {
++        SecCertificateRef leaf = (SecCertificateRef)CFArrayGetValueAtIndex(chain, 0);
++        NSData *der = CFBridgingRelease(SecCertificateCopyData(leaf));
++        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
++        CC_SHA256(der.bytes, (CC_LONG)der.length, digest);
++        fingerprint = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 3];
++        for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
++            if (i > 0) {
++                [fingerprint appendString:@":"];
++            }
++            [fingerprint appendFormat:@"%02X", digest[i]];
++        }
++    }
++    CFRelease(chain);
++    return fingerprint;
++}
++
+ // The background session's delegate. A JS reload creates a new module instance, but the
+ // session must outlive the old one: invalidating it cancels every transfer in it, and its
+ // delegate can't be changed. So the delegate is this object, which hands every call to
+@@ -83,6 +124,12 @@ static const NSUInteger kPartCopyChunkBytes = 4 * 1024 * 1024;
+ 
+ - (BOOL)respondsToSelector:(SEL)selector
+ {
++    // Substreamer: a delegate that answers TLS challenges makes every handshake of a
++    // background transfer need the app process, so it answers them only while the user
++    // trusts a certificate. Otherwise the system handles them.
++    if (selector == @selector(URLSession:didReceiveChallenge:completionHandler:)) {
++        return SubstreamerTrustedCertificates() != nil;
++    }
+     return [super respondsToSelector:selector] || [RNBackgroundDownloader instancesRespondToSelector:selector];
+ }
+ 
+@@ -91,6 +138,26 @@ static const NSUInteger kPartCopyChunkBytes = 4 * 1024 * 1024;
+     return self.target;
+ }
+ 
++// Substreamer: accepts a server whose leaf certificate matches the one the user trusted for
++// its host. Everything else gets the system's default handling.
++- (void)URLSession:(NSURLSession *)session
++    didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
++      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition disposition, NSURLCredential *credential))completionHandler
++{
++    NSURLProtectionSpace *space = challenge.protectionSpace;
++    if ([space.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] && space.serverTrust != NULL) {
++        id entry = SubstreamerTrustedCertificates()[space.host];
++        id expected = [entry isKindOfClass:[NSDictionary class]] ? entry[@"sha256Fingerprint"] : nil;
++        NSString *actual = SubstreamerLeafFingerprint(space.serverTrust);
++        if ([expected isKindOfClass:[NSString class]] && actual != nil
++            && [(NSString *)expected caseInsensitiveCompare:actual] == NSOrderedSame) {
++            completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:space.serverTrust]);
++            return;
++        }
++    }
++    completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
++}
++
+ @end
+ 
+ // The session every module instance uses, guarded by the RNBGDSessionDelegate class
+@@ -155,6 +222,8 @@ static void callCompletionHandlerIfDone(void) {
+     NSMutableDictionary<NSString *, NSNumber *> *idToNetworkResumeCount;
+     NSTimeInterval stallTimeout;
+     BOOL isAppActive;
++    // Substreamer: taskToConfigMap has changes not yet written to MMKV
++    BOOL taskConfigMapDirty;
+     BOOL hasReconciledTasks;
+     dispatch_source_t stallTimer;
+ 
+@@ -590,6 +659,9 @@ static const int kMaxEventRetries = 50;  // 50 retries * 100ms = 5 seconds max w
+                 if (application != nil) {
+                     @synchronized (self->sharedLock) {
+                         self->isAppActive = application.applicationState == UIApplicationStateActive;
++                        if (!self->isAppActive) {
++                            [self substreamerFlushTaskConfigMap];
++                        }
+                     }
+                 }
+             });
+@@ -608,6 +680,9 @@ static const int kMaxEventRetries = 50;  // 50 retries * 100ms = 5 seconds max w
+ - (void)handleAppActiveChange:(NSNotification *)note {
+     @synchronized (sharedLock) {
+         isAppActive = [note.name isEqualToString:UIApplicationDidBecomeActiveNotification];
++        if (!isAppActive) {
++            [self substreamerFlushTaskConfigMap];
++        }
+         // Time in the background doesn't count as a stall
+         NSDate *now = [NSDate date];
+         for (NSString *identifier in [idToLastDataAt allKeys]) {
+@@ -780,7 +855,7 @@ static const int kMaxEventRetries = 50;  // 50 retries * 100ms = 5 seconds max w
+         DLog(taskConfig.id, @"[RNBackgroundDownloader] - [removeTaskFromMap]");
+ 
+         [taskToConfigMap removeObjectForKey:taskId];
+-        [mmkv setData:[self serialize: taskToConfigMap] forKey:ID_TO_CONFIG_MAP_KEY];
++        [self substreamerPersistTaskConfigMap];
+ 
+         if (taskConfig) {
+             [self -> idToTaskMap removeObjectForKey:taskConfig.id];
+@@ -799,6 +874,25 @@ static const int kMaxEventRetries = 50;  // 50 retries * 100ms = 5 seconds max w
+     }
+ }
+ 
++// Substreamer: starting or finishing a task writes the whole map, so a few hundred tasks
++// submitted at once cost quadratic time. While the app is active the write waits until it
++// resigns active; otherwise it happens now. Must hold sharedLock.
++- (void)substreamerPersistTaskConfigMap {
++    taskConfigMapDirty = YES;
++    if (!isAppActive) {
++        [self substreamerFlushTaskConfigMap];
++    }
++}
++
++// Must hold sharedLock.
++- (void)substreamerFlushTaskConfigMap {
++    if (!taskConfigMapDirty) {
++        return;
++    }
++    taskConfigMapDirty = NO;
++    [mmkv setData:[self serialize:taskToConfigMap] forKey:ID_TO_CONFIG_MAP_KEY];
++}
++
+ #pragma mark - JS exported methods
+ 
+ // Method to enable/disable native debug logging
+@@ -1028,7 +1122,7 @@ RCT_EXPORT_METHOD(download: (NSDictionary *) options) {
+         taskConfig.allowsCellularAccess = request.allowsCellularAccess;
+ 
+         taskToConfigMap[@(task.taskIdentifier)] = taskConfig;
+-        [mmkv setData:[self serialize: taskToConfigMap] forKey:ID_TO_CONFIG_MAP_KEY];
++        [self substreamerPersistTaskConfigMap];
+ 
+         self->idToTaskMap[identifier] = task;
+         idToPercentMap[identifier] = @0.0;
