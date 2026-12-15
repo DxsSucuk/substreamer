@@ -198,6 +198,18 @@ class ExpoAsyncFsModule : Module() {
         }
       }
     }
+
+    // Synchronous so the JS caller has the result before its next queue change.
+    // Both return whether the keep-alive is now running (start) or was stopped (stop).
+    Function("startDownloadKeepAlive") { title: String, body: String, estimatedBytes: Double ->
+      val context = appContext.reactContext?.applicationContext ?: return@Function false
+      DownloadKeepAlive.start(context, title, body, estimatedBytes.toLong())
+    }
+
+    Function("stopDownloadKeepAlive") {
+      val context = appContext.reactContext?.applicationContext ?: return@Function false
+      DownloadKeepAlive.stop(context)
+    }
   }
 
   private fun directorySize(dir: File): Long {

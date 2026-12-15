@@ -33,6 +33,8 @@ jest.mock('../../services/imageCacheService', () => ({
 jest.mock('../../services/musicCacheService', () => ({
   teardownMusicCache: jest.fn(),
   clearMusicCache: jest.fn().mockResolvedValue(0),
+  enqueueAlbumDownload: jest.fn().mockResolvedValue(undefined),
+  enqueuePlaylistDownload: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../persistence/scrobbleTable', () => ({
   clearScrobbles: jest.fn(),
@@ -90,7 +92,10 @@ import { resetAllStores } from '../resetAllStores';
 import { syncStatusStore } from '../syncStatusStore';
 import { migrationGateStore } from '../migrationGateStore';
 import { clearImageCache } from '../../services/imageCacheService';
-import { clearMusicCache } from '../../services/musicCacheService';
+import { clearMusicCache, enqueueAlbumDownload } from '../../services/musicCacheService';
+import { enqueueFullLibraryDownload } from '../../services/fullLibraryDownloadService';
+import * as librarySync from '../../services/normalizedLibrarySync';
+import * as albumRepository from '../../db/repository/albums';
 import { queueLyricsPrefetch } from '../../services/lyricsPrefetchService';
 import { settleDbWrites } from '../../test-utils/settleDbWrites';
 
@@ -146,6 +151,27 @@ describe('resetAllStores', () => {
     await settleDbWrites();
 
     expect(getDb()!.getAllSync('SELECT song_id FROM lyrics')).toEqual([]);
+  });
+
+  it('stops a running full-library download from queueing more albums', async () => {
+    jest.spyOn(librarySync, 'refreshPlaylistLibrary').mockResolvedValueOnce();
+    jest.spyOn(albumRepository, 'listAlbumIds').mockResolvedValueOnce(['a1', 'a2', 'a3']);
+    const enqueue = enqueueAlbumDownload as jest.Mock;
+    enqueue.mockClear();
+    let finishFirst!: () => void;
+    enqueue.mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve; }));
+    const run = enqueueFullLibraryDownload();
+    for (let i = 0; i < 20 && enqueue.mock.calls.length === 0; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => { setImmediate(r); });
+    }
+    expect(enqueue).toHaveBeenCalledTimes(1);
+
+    await resetAllStores();
+    finishFirst();
+    await run;
+
+    expect(enqueue.mock.calls.map((c) => c[0])).toEqual(['a1']);
   });
 
   it('clears SQLite storage', async () => {

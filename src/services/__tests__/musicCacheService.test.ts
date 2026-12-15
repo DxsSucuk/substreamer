@@ -7,6 +7,8 @@ const mockListDirectoryAsync = jest.fn();
 const mockGetDirectorySizeAsync = jest.fn();
 const mockListDirectoryWithSizesAsync = jest.fn();
 const mockDownloadFileAsyncWithProgress = jest.fn();
+const mockStartDownloadKeepAlive = jest.fn((..._args: unknown[]) => true);
+const mockStopDownloadKeepAlive = jest.fn(() => true);
 
 // Filesystem mock state
 let mockFileExists = false;
@@ -94,12 +96,17 @@ jest.mock('expo-async-fs', () => ({
   downloadFileAsyncWithProgress: (...args: any[]) => mockDownloadFileAsyncWithProgress(...args),
   deleteFileAsync: jest.fn(async (uri: string) => { fileDeletesAsync.push(uri); return true; }),
   deleteDirectoryAsync: jest.fn(async (uri: string) => { dirDeletesAsync.push(uri); return true; }),
+  startDownloadKeepAlive: (...args: unknown[]) => mockStartDownloadKeepAlive(...args),
+  stopDownloadKeepAlive: () => mockStopDownloadKeepAlive(),
 }));
 
+const mockAppState = { current: 'active' };
 jest.mock('react-native', () => ({
   AppState: {
+    get currentState() { return mockAppState.current; },
     addEventListener: jest.fn(() => ({ remove: jest.fn() })),
   },
+  Platform: { OS: 'android' },
 }));
 
 jest.mock('../storageService', () => ({
@@ -109,6 +116,12 @@ jest.mock('../storageService', () => ({
 jest.mock('../downloadSpeedTracker', () => ({
   beginDownload: jest.fn(),
   clearDownload: jest.fn(),
+}));
+
+jest.mock('../iosBackgroundDownloadScheduler', () => ({
+  resetIosBackgroundDownloads: jest.fn(),
+  startIosBackgroundDownloads: jest.fn(),
+  stopIosBackgroundDownloads: jest.fn(),
 }));
 
 jest.mock('../imageCacheService', () => ({
@@ -387,15 +400,19 @@ import { upsertSongs } from '../../db/repository/songs';
 import { markStarredSongs } from '../../db/repository/favorites';
 import { storageLimitStore } from '../../store/storageLimitStore';
 import { offlineModeStore } from '../../store/offlineModeStore';
+import { authStore } from '../../store/authStore';
+import { markLogoutPending } from '../../store/logoutPending';
+import { clearKvStorage } from '../../store/persistence';
 import { playbackSettingsStore } from '../../store/playbackSettingsStore';
 import { checkStorageLimit } from '../storageService';
-import { cacheSongCovers, ensureCached } from '../imageCacheService';
-import { getDownloadStreamUrl } from '../subsonicService';
+import { cacheSongCovers, ensureCached, resolveDisplayImage } from '../imageCacheService';
+import { ensureCoverArtAuth, getDownloadStreamUrl } from '../subsonicService';
 import { beginDownload, clearDownload } from '../downloadSpeedTracker';
 import {
   STARRED_SONGS_ITEM_ID,
   STARRED_COVER_ART_ID,
   initMusicCache,
+  teardownMusicCache,
   deferredMusicCacheInit,
   recoverStalledDownloadsAsync,
   forceRecoverDownloadsAsync,
@@ -434,7 +451,18 @@ import {
 
 import type { Child } from '../subsonicService';
 import { migrationGateStore } from '../../store/migrationGateStore';
+import { AppState, Platform } from 'react-native';
+import {
+  requestDownloadKeepAlive,
+  resetDownloadKeepAliveForTests,
+} from '../downloadKeepAliveService';
+import { fullLibraryDownloadStore } from '../../store/fullLibraryDownloadStore';
 import { settleDbWrites } from '../../test-utils/settleDbWrites';
+import {
+  resetIosBackgroundDownloads,
+  startIosBackgroundDownloads,
+  stopIosBackgroundDownloads,
+} from '../iosBackgroundDownloadScheduler';
 
 const mockCheckStorageLimit = checkStorageLimit as jest.Mock;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -566,6 +594,7 @@ beforeEach(() => {
     downloadMaxBitRate: null,
   } as any);
   (getDownloadStreamUrl as jest.Mock).mockReturnValue('https://example.com/stream');
+  authStore.setState({ isLoggedIn: true });
 
   initMusicCache();
 });
@@ -1327,6 +1356,107 @@ describe('enqueueSongDownload', () => {
     await enqueueSongDownload(makeChild('s1', { albumId: 'a1' }));
     // Detail already present → no redundant round-trip (mirrors backfill 'missing').
     expect(mockFetchAlbum).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Enqueue across a logout                                            */
+/* ------------------------------------------------------------------ */
+
+describe('an enqueue still awaiting when the user logs out', () => {
+  const loggedOut = async (): Promise<void> => {
+    authStore.setState({ isLoggedIn: false });
+  };
+  const queueInserts = (): number => persistenceMock.insertDownloadQueueItem.mock.calls.length;
+
+  it('queues no album whose detail fetch resolves after the logout', async () => {
+    const inserts = queueInserts();
+    mockFetchAlbum.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'album-x', name: 'X', song: [makeChild('x1', { albumId: 'album-x' })] };
+    });
+    await enqueueAlbumDownload('album-x');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+    expect(queueInserts()).toBe(inserts);
+  });
+
+  it('queues no album while the logout is still tearing down', async () => {
+    mockFetchAlbum.mockImplementation(async () => {
+      markLogoutPending();
+      return { id: 'album-x', name: 'X', song: [makeChild('x1', { albumId: 'album-x' })] };
+    });
+    try {
+      await enqueueAlbumDownload('album-x');
+      expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+    } finally {
+      clearKvStorage();
+    }
+  });
+
+  it('queues no album whose cover is still caching at the logout', async () => {
+    (ensureCached as jest.Mock).mockImplementationOnce(loggedOut);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-x', name: 'X', coverArt: 'cx', song: [makeChild('x1', { albumId: 'album-x' })],
+    });
+    await enqueueAlbumDownload('album-x');
+    expect(ensureCached).toHaveBeenCalledWith('cx');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('leaves a partial album untouched when its top-up fetch resolves after the logout', async () => {
+    seedItem('album-1', { type: 'album', songIds: ['t1'], expectedSongCount: 1 });
+    mockFetchAlbum.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'album-1', name: 'A', song: [makeChild('t1'), makeChild('t2')] };
+    });
+    await enqueueAlbumDownload('album-1');
+    expect(musicCacheStore.getState().cachedItems['album-1'].expectedSongCount).toBe(1);
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no top-up whose cover is still caching at the logout', async () => {
+    seedItem('album-1', { type: 'album', songIds: ['t1'], expectedSongCount: 1 });
+    (ensureCached as jest.Mock).mockImplementationOnce(loggedOut);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-1', name: 'A', coverArt: 'c1', song: [makeChild('t1'), makeChild('t2')],
+    });
+    await enqueueAlbumDownload('album-1');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no playlist whose fetch resolves after the logout', async () => {
+    mockFetchPlaylist.mockImplementation(async () => {
+      await loggedOut();
+      return { id: 'pl-x', name: 'P', entry: [makeChild('x1')] };
+    });
+    await enqueuePlaylistDownload('pl-x');
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('queues no song whose cover resolves after the logout', async () => {
+    (resolveDisplayImage as jest.Mock).mockImplementationOnce(async () => {
+      await loggedOut();
+      return { coverArtId: 'c', uri: null, isRemote: false };
+    });
+    await enqueueSongDownload(makeChild('s1'));
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
+  });
+
+  it('records no song item for a song already on disk when the logout lands first', async () => {
+    seedSong(makeCachedSong('s1', { albumId: 'a1' }));
+    (resolveDisplayImage as jest.Mock).mockImplementationOnce(async () => {
+      await loggedOut();
+      return { coverArtId: 'c', uri: null, isRemote: false };
+    });
+    await enqueueSongDownload(makeChild('s1', { albumId: 'a1' }));
+    expect(musicCacheStore.getState().cachedItems['song:s1']).toBeUndefined();
+  });
+
+  it('queues no starred songs when the logout lands during the auth check', async () => {
+    await seedStarred([makeChild('s1')]);
+    (ensureCoverArtAuth as jest.Mock).mockImplementationOnce(loggedOut);
+    await enqueueStarredSongsDownload();
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(0);
   });
 });
 
@@ -2258,6 +2388,61 @@ describe('resumeIfSpaceAvailable', () => {
   it('attempts processing when storage available', async () => {
     mockCheckStorageLimit.mockReturnValue(false);
     resumeIfSpaceAvailable();
+  });
+
+  describe('at launch, after the music cache init', () => {
+    const queueItem = (queueId: string, status: 'queued' | 'downloading', position: number) => {
+      seedQueuePayload(queueId, [makeChild(`${queueId}-t1`, { albumId: queueId })]);
+      return {
+        queueId,
+        itemId: queueId,
+        type: 'album',
+        name: queueId,
+        status,
+        totalSongs: 1,
+        completedSongs: 0,
+        addedAt: position,
+        queuePosition: position,
+      };
+    };
+    const statuses = () => musicCacheStore.getState().downloadQueue.map((q) => q.status);
+
+    beforeEach(() => {
+      mockListDirectoryAsync.mockResolvedValue([]);
+      // Hold every transfer open so the worker count is observable.
+      mockDownloadFileAsyncWithProgress.mockImplementation(() => new Promise(() => {}));
+    });
+    afterEach(() => {
+      haltDownloadWorkers();
+    });
+
+    it('starts a queue that holds only queued items, which the init leaves parked', async () => {
+      musicCacheStore.setState({
+        downloadQueue: [queueItem('q1', 'queued', 1), queueItem('q2', 'queued', 2)],
+      } as any);
+
+      await deferredMusicCacheInit();
+      await settleDbWrites();
+      expect(statuses()).toEqual(['queued', 'queued']);
+
+      resumeIfSpaceAvailable();
+      await settleDbWrites();
+      expect(statuses()).toEqual(['downloading', 'queued']);
+      expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no second worker when the init already recovered a stalled item', async () => {
+      musicCacheStore.setState({
+        downloadQueue: [queueItem('q1', 'downloading', 1), queueItem('q2', 'queued', 2)],
+      } as any);
+
+      await deferredMusicCacheInit();
+      resumeIfSpaceAvailable();
+      await settleDbWrites();
+
+      expect(statuses()).toEqual(['downloading', 'queued']);
+      expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
@@ -4111,5 +4296,347 @@ describe('lyrics for downloaded songs', () => {
     const before = lyrics.lyricsPrefetchGeneration();
     await clearMusicCache();
     expect(lyrics.lyricsPrefetchGeneration()).toBe(before + 1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Android download keep-alive                                        */
+/* ------------------------------------------------------------------ */
+
+describe('Android download keep-alive', () => {
+  const queueItem = (queueId: string, status: 'queued' | 'downloading' | 'error') => {
+    seedQueuePayload(queueId, [makeChild(`${queueId}-t1`, { albumId: queueId })]);
+    return {
+      queueId, itemId: queueId, type: 'album', name: queueId, status,
+      totalSongs: 1, completedSongs: 0, addedAt: 1, queuePosition: 1,
+    };
+  };
+  const starts = () => mockStartDownloadKeepAlive.mock.calls.length;
+  const stops = () => mockStopDownloadKeepAlive.mock.calls.length;
+  /** Re-arms `initMusicCache`'s AppState listener, then fires a return to the foreground. */
+  const foreground = (): void => {
+    teardownMusicCache();
+    initMusicCache();
+    const calls = (AppState.addEventListener as jest.Mock).mock.calls;
+    calls[calls.length - 1][1]('active');
+  };
+  const hangDownloads = () => mockDownloadFileAsyncWithProgress.mockImplementation(() => new Promise(() => {}));
+
+  beforeEach(() => {
+    mockAppState.current = 'active';
+    mockStartDownloadKeepAlive.mockReset().mockReturnValue(true);
+    mockStopDownloadKeepAlive.mockReset().mockReturnValue(true);
+    resetDownloadKeepAliveForTests();
+    mockListDirectoryAsync.mockResolvedValue([]);
+  });
+
+  afterEach(async () => {
+    offlineModeStore.setState({ offlineMode: false } as any);
+    (storageLimitStore as any).setState({ isStorageFull: false });
+    fullLibraryDownloadStore.getState().finish();
+    haltDownloadWorkers();
+    clearKvStorage();
+    await settleDbWrites();
+  });
+
+  it('starts at the tap, before the album fetch resolves, and refreshes once the album is queued', async () => {
+    hangDownloads();
+    let startsAtFetch = -1;
+    mockFetchAlbum.mockImplementation(async () => {
+      startsAtFetch = starts();
+      return { id: 'album-k', name: 'K', song: [makeChild('k1', { albumId: 'album-k' })] };
+    });
+
+    await enqueueAlbumDownload('album-k');
+
+    expect(startsAtFetch).toBe(1);
+    expect(starts()).toBe(2);
+    expect(mockStartDownloadKeepAlive.mock.calls[0][2]).toBe(0);
+    expect(mockStartDownloadKeepAlive.mock.calls[1][2]).toBeGreaterThan(0);
+    expect(stops()).toBe(0);
+  });
+
+  it('keeps the job when the screen locks during the album fetch', async () => {
+    hangDownloads();
+    mockFetchAlbum.mockImplementation(async () => {
+      mockAppState.current = 'background';
+      return { id: 'album-k', name: 'K', song: [makeChild('k1', { albumId: 'album-k' })] };
+    });
+
+    await enqueueAlbumDownload('album-k');
+
+    expect(musicCacheStore.getState().downloadQueue).toHaveLength(1);
+    expect(starts()).toBe(1);
+    expect(stops()).toBe(0);
+  });
+
+  it('starts once and stops once for an enqueue whose album fetch fails', async () => {
+    mockFetchAlbum.mockResolvedValue(null);
+    await enqueueAlbumDownload('album-missing');
+    expect(starts()).toBe(1);
+    expect(stops()).toBe(1);
+  });
+
+  it('starts nothing for an album that is already queued', async () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('album-q', 'queued')] } as any);
+    await enqueueAlbumDownload('album-q');
+    expect(starts()).toBe(0);
+  });
+
+  it('starts for a playlist enqueue', async () => {
+    hangDownloads();
+    mockFetchPlaylist.mockResolvedValue({ id: 'pl-k', name: 'P', entry: [makeChild('p1')] });
+    await enqueuePlaylistDownload('pl-k');
+    expect(starts()).toBe(2);
+    expect(stops()).toBe(0);
+  });
+
+  it('starts for a song enqueue', async () => {
+    hangDownloads();
+    await enqueueSongDownload(makeChild('s-k'));
+    expect(starts()).toBe(2);
+    expect(stops()).toBe(0);
+  });
+
+  it('starts for a favourite songs enqueue', async () => {
+    hangDownloads();
+    await seedStarred([makeChild('f1')]);
+    await enqueueStarredSongsDownload();
+    expect(starts()).toBe(2);
+    expect(stops()).toBe(0);
+  });
+
+  it('stops once when the queue drains, with no native call per song', async () => {
+    mockFileExists = true;
+    mockFileSize = 5000;
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-d', name: 'D',
+      song: [makeChild('d1', { albumId: 'album-d' }), makeChild('d2', { albumId: 'album-d' })],
+    });
+
+    await enqueueAlbumDownload('album-d');
+    const startsAfterEnqueue = starts();
+    await waitForQueueIdle();
+    await settleDbWrites();
+
+    expect(musicCacheStore.getState().cachedItems['album-d']).toBeDefined();
+    expect(starts()).toBe(startsAfterEnqueue);
+    expect(stops()).toBe(1);
+  });
+
+  it('starts when a failed item is retried', async () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-err', 'error')] } as any);
+    await retryDownload('q-err');
+    expect(starts()).toBe(1);
+  });
+
+  it('starts at the end of a Recover, once errored items are queued again', async () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-err', 'error')] } as any);
+    let statusAtStart: string | undefined;
+    mockStartDownloadKeepAlive.mockImplementation(() => {
+      statusAtStart = musicCacheStore.getState().downloadQueue[0]?.status;
+      return true;
+    });
+    await forceRecoverDownloadsAsync();
+    expect(starts()).toBe(1);
+    expect(statusAtStart).not.toBe('error');
+  });
+
+  it('starts when the storage limit frees up and the queue resumes', () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-st', 'queued')] } as any);
+    (storageLimitStore as any).setState({ isStorageFull: true });
+    (storageLimitStore as any).setState({ isStorageFull: false });
+    expect(starts()).toBe(1);
+  });
+
+  it('stops when the storage limit pauses the queue', () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-st', 'queued')] } as any);
+    requestDownloadKeepAlive();
+    (storageLimitStore as any).setState({ isStorageFull: true });
+    expect(stops()).toBe(1);
+  });
+
+  it('starts when the app goes back online while visible', async () => {
+    hangDownloads();
+    offlineModeStore.setState({ offlineMode: true } as any);
+    await settleDbWrites();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-off', 'queued')] } as any);
+    offlineModeStore.setState({ offlineMode: false } as any);
+    await settleDbWrites();
+    expect(starts()).toBe(1);
+  });
+
+  it('keeps a running job through an offline park and back online in the background', async () => {
+    hangDownloads();
+    musicCacheStore.setState({
+      downloadQueue: [queueItem('q-a', 'downloading'), queueItem('q-b', 'error')],
+    } as any);
+    requestDownloadKeepAlive();
+    mockAppState.current = 'background';
+
+    offlineModeStore.setState({ offlineMode: true } as any);
+    await settleDbWrites();
+    offlineModeStore.setState({ offlineMode: false } as any);
+    await settleDbWrites();
+
+    expect(musicCacheStore.getState().downloadQueue.map((q) => q.status)).not.toContain('error');
+    expect(starts()).toBe(1);
+    expect(stops()).toBe(0);
+  });
+
+  it('starts nothing at a launch whose queue is parked offline', async () => {
+    offlineModeStore.setState({ offlineMode: true } as any);
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-p', 'queued')] } as any);
+    await deferredMusicCacheInit();
+    resumeIfSpaceAvailable();
+    requestDownloadKeepAlive();
+    expect(starts()).toBe(0);
+  });
+
+  it('starts once at a launch online with queued work', async () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-l', 'queued')] } as any);
+    await deferredMusicCacheInit();
+    resumeIfSpaceAvailable();
+    requestDownloadKeepAlive();
+    expect(starts()).toBe(1);
+  });
+
+  it('starts nothing at a relaunch while storage is still full', async () => {
+    mockCheckStorageLimit.mockReturnValue(true);
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-l', 'queued')] } as any);
+    await deferredMusicCacheInit();
+    resumeIfSpaceAvailable();
+    requestDownloadKeepAlive();
+    expect(starts()).toBe(0);
+  });
+
+  it('retries a start that failed in the background on the next foreground', () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-f', 'downloading')] } as any);
+    mockStartDownloadKeepAlive.mockReturnValueOnce(false);
+    requestDownloadKeepAlive();
+    expect(starts()).toBe(1);
+
+    foreground();
+    expect(starts()).toBe(2);
+    musicCacheStore.setState({ downloadQueue: [] } as any);
+    expect(stops()).toBe(1);
+  });
+
+  it('starts when a sync queues new songs for a downloaded playlist', () => {
+    hangDownloads();
+    seedItem('pl-sync', { type: 'playlist', songIds: ['a'] });
+    syncCachedItemTracks('pl-sync', [makeChild('a'), makeChild('b')]);
+    expect(starts()).toBe(1);
+  });
+
+  it('stops when the queue is cleared while parked offline, or halted', async () => {
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-c', 'queued')] } as any);
+    requestDownloadKeepAlive();
+    offlineModeStore.setState({ offlineMode: true } as any);
+    await settleDbWrites();
+    expect(stops()).toBe(0);
+    await clearDownloadQueue();
+    expect(stops()).toBe(1);
+    offlineModeStore.setState({ offlineMode: false } as any);
+    await settleDbWrites();
+
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-h', 'queued')] } as any);
+    requestDownloadKeepAlive();
+    haltDownloadWorkers();
+    expect(stops()).toBe(2);
+  });
+
+  it('stops once at logout, and a worker or enqueue still running cannot restart it', async () => {
+    hangDownloads();
+    musicCacheStore.setState({ downloadQueue: [queueItem('q-o', 'downloading')] } as any);
+    requestDownloadKeepAlive();
+
+    markLogoutPending();
+    teardownMusicCache();
+    expect(stops()).toBe(1);
+
+    requestDownloadKeepAlive();
+    await enqueueSongDownload(makeChild('late'));
+    expect(starts()).toBe(1);
+    expect(stops()).toBe(1);
+    initMusicCache();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/*  iOS background downloads                                           */
+/* ------------------------------------------------------------------ */
+
+describe('iOS background downloads', () => {
+  const startOptions = () => jest.mocked(startIosBackgroundDownloads).mock.calls.at(-1)![0];
+
+  beforeEach(() => {
+    (Platform as { OS: string }).OS = 'ios';
+  });
+
+  afterEach(() => {
+    (Platform as { OS: string }).OS = 'android';
+    playbackSettingsStore.setState({ downloadFormat: 'raw' } as any);
+  });
+
+  it('starts the scheduler from initMusicCache with the download headers', () => {
+    teardownMusicCache();
+    jest.mocked(startIosBackgroundDownloads).mockClear();
+
+    initMusicCache();
+
+    expect(startIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+    expect(startOptions().headers).toEqual({ 'User-Agent': APP_USER_AGENT });
+  });
+
+  it('transfers only songs not already downloaded in the current format', () => {
+    teardownMusicCache();
+    initMusicCache();
+    const { shouldTransfer } = startOptions();
+    playbackSettingsStore.setState({ downloadFormat: 'mp3' } as any);
+    seedSong(makeCachedSong('ios-mp3', { suffix: 'mp3' }));
+    seedSong(makeCachedSong('ios-flac', { suffix: 'flac' }));
+
+    expect(shouldTransfer(makeChild('ios-new'))).toBe(true);
+    expect(shouldTransfer(makeChild('ios-mp3'))).toBe(false);
+    expect(shouldTransfer(makeChild('ios-flac'))).toBe(true);
+  });
+
+  it('stops the scheduler at teardown and resets it when the workers halt', () => {
+    jest.mocked(stopIosBackgroundDownloads).mockClear();
+    jest.mocked(resetIosBackgroundDownloads).mockClear();
+
+    teardownMusicCache();
+    expect(stopIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+    initMusicCache();
+
+    haltDownloadWorkers();
+    expect(resetIosBackgroundDownloads).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an error document taken from the background session, and fetches the song again', async () => {
+    mockFileExists = true;
+    mockFileSize = 220;
+    mockFileHeadBytes = new TextEncoder().encode('{"subsonic-response":{"status":"failed"');
+    mockDownloadFileAsyncWithProgress.mockResolvedValue(undefined);
+    mockFetchAlbum.mockResolvedValue({
+      id: 'album-ios-errdoc',
+      name: 'X',
+      song: [makeChild('ios-errdoc-t1', { albumId: 'album-ios-errdoc' })],
+    });
+
+    await enqueueAlbumDownload('album-ios-errdoc');
+    await waitForQueueIdle();
+
+    expect(mockDownloadFileAsyncWithProgress).toHaveBeenCalledTimes(2);
+    expect(mockDownloadFileAsyncWithProgress.mock.calls.map((call) => call[2]))
+      .toEqual(['ios-errdoc-t1', 'ios-errdoc-t1']);
+    expect(musicCacheStore.getState().cachedSongs['ios-errdoc-t1']).toBeUndefined();
   });
 });

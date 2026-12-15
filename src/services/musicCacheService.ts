@@ -35,11 +35,24 @@ import {
   deleteFileAsync,
 } from 'expo-async-fs';
 import { checkStorageLimit } from './storageService';
+import {
+  beginUserEnqueue,
+  endDownloadKeepAlive,
+  endUserEnqueue,
+  requestDownloadKeepAlive,
+} from './downloadKeepAliveService';
 import { beginDownload, clearDownload } from './downloadSpeedTracker';
+import {
+  resetIosBackgroundDownloads,
+  startIosBackgroundDownloads,
+  stopIosBackgroundDownloads,
+} from './iosBackgroundDownloadScheduler';
 import { isErrorDocument, isUsableAudioFile } from './downloadResponseGuard';
 import { fetchAlbumDetail, fetchPlaylistDetail } from './detailFetchService';
 import { queueLyricsPrefetch } from './lyricsPrefetchService';
+import { authStore } from '../store/authStore';
 import { favoritesStore } from '../store/favoritesStore';
+import { isLogoutPending } from '../store/logoutPending';
 import { cancelLyricsPrefetch } from '../store/lyricsStore';
 import { storageLimitStore } from '../store/storageLimitStore';
 import {
@@ -157,6 +170,12 @@ function cachedFileMatchesSetting(
   return existing.suffix === getTrackFileExtension(track);
 }
 
+/** Whether a queued song still has to be downloaded under the current download format. */
+function songNeedsTransfer(song: Child): boolean {
+  const existing = musicCacheStore.getState().cachedSongs[song.id];
+  return !existing || !cachedFileMatchesSetting(existing, song);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Module state                                                       */
 /* ------------------------------------------------------------------ */
@@ -234,6 +253,8 @@ export function initMusicCache(): void {
     if (!appStateSubscription) {
       appStateSubscription = onAppForeground(() => {
         if (!isProcessing && !isReidRunning()) recoverStalledDownloadsAsync();
+        // A start refused while backgrounded happens once the app is visible again.
+        requestDownloadKeepAlive();
       });
     }
     if (!offlineSubscription) {
@@ -251,6 +272,7 @@ export function initMusicCache(): void {
         void forceRecoverDownloadsAsync().then(() => processQueue());
       });
     }
+    startIosBackgroundDownloads({ shouldTransfer: songNeedsTransfer, headers: DOWNLOAD_HEADERS });
   } catch (e) {
     // eslint-disable-next-line no-console
     console.warn(
@@ -267,6 +289,10 @@ export function initMusicCache(): void {
  * Logout's `clearMusicCache()` re-initialises the cache, re-arming it.
  */
 export function teardownMusicCache(): void {
+  // Logout does not halt a running worker. The keep-alive stops here, and cannot restart
+  // while the logout is pending or once nobody is logged in.
+  endDownloadKeepAlive();
+  stopIosBackgroundDownloads();
   appStateSubscription?.remove();
   appStateSubscription = null;
   offlineSubscription?.();
@@ -793,6 +819,7 @@ export function haltDownloadWorkers(): void {
   processingId++;
   isProcessing = false;
   musicCacheStore.setState({ downloadQueue: [] });
+  resetIosBackgroundDownloads();
   cancelLyricsPrefetch();
 }
 
@@ -800,6 +827,7 @@ export async function forceRecoverDownloadsAsync(): Promise<void> {
   processingId++;
   isProcessing = false;
   await recoverStalledDownloadsAsync(true);
+  requestDownloadKeepAlive();
 }
 
 /* ------------------------------------------------------------------ */
@@ -881,6 +909,14 @@ async function ensureCoverBeforeBinary(
   }
 }
 
+/**
+ * True once a logout has started or finished. An enqueue checks it after its awaits, so
+ * a request still in flight when the user logged out writes nothing for the old account.
+ */
+function sessionEnded(): boolean {
+  return isLogoutPending() || !authStore.getState().isLoggedIn;
+}
+
 export async function enqueueAlbumDownload(
   albumId: string,
   opts?: { awaitCover?: boolean },
@@ -890,106 +926,114 @@ export async function enqueueAlbumDownload(
   const existing = state.cachedItems[albumId];
   if (state.downloadQueue.some((q) => q.itemId === albumId)) return;
 
-  const isTopUp = existing !== undefined;
-  if (!isTopUp) {
-    onAlbumReferencedHook?.(albumId);
-  }
-
-  await ensureCoverArtAuth();
-  const album = await fetchAlbumDetail(albumId, { force: true });
-  if (!album?.song?.length) {
-    if (isTopUp) {
-      processingOverlayStore.getState().showError(i18n.t('failedToLoadAlbum'));
+  beginUserEnqueue();
+  try {
+    const isTopUp = existing !== undefined;
+    if (!isTopUp) {
+      onAlbumReferencedHook?.(albumId);
     }
-    return;
-  }
 
-  // Re-check after the awaits: a concurrent enqueue (e.g. a double-tap) may
-  // have queued this album while we were fetching — avoid a duplicate row.
-  if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === albumId)) return;
+    await ensureCoverArtAuth();
+    const album = await fetchAlbumDetail(albumId, { force: true });
+    if (sessionEnded()) return;
+    if (!album?.song?.length) {
+      if (isTopUp) {
+        processingOverlayStore.getState().showError(i18n.t('failedToLoadAlbum'));
+      }
+      return;
+    }
 
-  if (isTopUp) {
-    // Top-up: download only the songs that aren't already edged to this
-    // album. If the server-side album grew, the new `expectedSongCount`
-    // captures that; if it shrank, we still download whatever the server
-    // currently reports and the stale `expectedSongCount` self-corrects
-    // on merge via `markItemComplete`.
-    const haveIds = new Set(existing.songIds);
-    const missingSongs = album.song.filter((s) => s.id && !haveIds.has(s.id));
+    // Re-check after the awaits: a concurrent enqueue (e.g. a double-tap) may
+    // have queued this album while we were fetching — avoid a duplicate row.
+    if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === albumId)) return;
 
-    // We just fetched a fresh album — carry its metadata into the row, reduced
-    // to the same `cached_albums` scalars the primary download path stores so
-    // the two writers can't diverge (see the plan's §2.3 decision).
-    const albumMeta = albumMetaFromAlbumID3(album);
+    if (isTopUp) {
+      // Top-up: download only the songs that aren't already edged to this
+      // album. If the server-side album grew, the new `expectedSongCount`
+      // captures that; if it shrank, we still download whatever the server
+      // currently reports and the stale `expectedSongCount` self-corrects
+      // on merge via `markItemComplete`.
+      const haveIds = new Set(existing.songIds);
+      const missingSongs = album.song.filter((s) => s.id && !haveIds.has(s.id));
 
-    if (missingSongs.length === 0) {
-      // No missing songs — refresh `expectedSongCount` so the defensive
-      // partial classification self-corrects and return. `derived: false`
-      // upgrades a partial row that reached full count via favorites/playlist
-      // into a real, explicit album download (overrides the spread's stale flag).
+      // We just fetched a fresh album — carry its metadata into the row, reduced
+      // to the same `cached_albums` scalars the primary download path stores so
+      // the two writers can't diverge (see the plan's §2.3 decision).
+      const albumMeta = albumMetaFromAlbumID3(album);
+
+      if (missingSongs.length === 0) {
+        // No missing songs — refresh `expectedSongCount` so the defensive
+        // partial classification self-corrects and return. `derived: false`
+        // upgrades a partial row that reached full count via favorites/playlist
+        // into a real, explicit album download (overrides the spread's stale flag).
+        musicCacheStore.getState().upsertCachedItem({
+          ...existing,
+          expectedSongCount: album.song.length,
+          albumMeta,
+          derived: false,
+        });
+        return;
+      }
+
+      // Refresh `expectedSongCount` on the existing row with the fresh server
+      // total BEFORE enqueueing. The top-up queue row's payload is only the
+      // missing delta, so the worker's derived count would be
+      // wrong — `markItemComplete` preserves this existing value on merge.
+      // Written unconditionally: the fresh metadata and the derived→real upgrade
+      // both belong on the row, and this runs once per explicit album top-up.
       musicCacheStore.getState().upsertCachedItem({
         ...existing,
         expectedSongCount: album.song.length,
         albumMeta,
+        // Explicit album download — upgrade a possibly-derived partial to real.
         derived: false,
       });
+
+      // Cover art keys off the album's `coverArt` value, never the entity ID
+      // (see src/utils/coverArtId.ts) — so the warmed/stored key matches what
+      // the grid renders and resolves on OpenSubsonic servers.
+      const topUpCover = coverArtForAlbum(album);
+      await ensureCoverBeforeBinary(topUpCover, awaitCover);
+      if (sessionEnded()) return;
+      void cacheSongCovers(missingSongs);
+
+      musicCacheStore.getState().enqueueTopUp(
+        {
+          itemId: albumId,
+          type: 'album',
+          name: album.name,
+          artist: album.artist ?? album.displayArtist,
+          coverArtId: topUpCover,
+          totalSongs: missingSongs.length,
+        },
+        missingSongs,
+      );
+
+      processQueue();
       return;
     }
 
-    // Refresh `expectedSongCount` on the existing row with the fresh server
-    // total BEFORE enqueueing. The top-up queue row's payload is only the
-    // missing delta, so the worker's derived count would be
-    // wrong — `markItemComplete` preserves this existing value on merge.
-    // Written unconditionally: the fresh metadata and the derived→real upgrade
-    // both belong on the row, and this runs once per explicit album top-up.
-    musicCacheStore.getState().upsertCachedItem({
-      ...existing,
-      expectedSongCount: album.song.length,
-      albumMeta,
-      // Explicit album download — upgrade a possibly-derived partial to real.
-      derived: false,
-    });
+    const albumCover = coverArtForAlbum(album);
+    await ensureCoverBeforeBinary(albumCover, awaitCover);
+    if (sessionEnded()) return;
+    void cacheSongCovers(album.song ?? []);
 
-    // Cover art keys off the album's `coverArt` value, never the entity ID
-    // (see src/utils/coverArtId.ts) — so the warmed/stored key matches what
-    // the grid renders and resolves on OpenSubsonic servers.
-    const topUpCover = coverArtForAlbum(album);
-    await ensureCoverBeforeBinary(topUpCover, awaitCover);
-    void cacheSongCovers(missingSongs);
-
-    musicCacheStore.getState().enqueueTopUp(
+    musicCacheStore.getState().enqueue(
       {
         itemId: albumId,
         type: 'album',
         name: album.name,
         artist: album.artist ?? album.displayArtist,
-        coverArtId: topUpCover,
-        totalSongs: missingSongs.length,
+        coverArtId: albumCover,
+        totalSongs: album.song.length,
       },
-      missingSongs,
+      album.song,
     );
 
     processQueue();
-    return;
+  } finally {
+    endUserEnqueue();
   }
-
-  const albumCover = coverArtForAlbum(album);
-  await ensureCoverBeforeBinary(albumCover, awaitCover);
-  void cacheSongCovers(album.song ?? []);
-
-  musicCacheStore.getState().enqueue(
-    {
-      itemId: albumId,
-      type: 'album',
-      name: album.name,
-      artist: album.artist ?? album.displayArtist,
-      coverArtId: albumCover,
-      totalSongs: album.song.length,
-    },
-    album.song,
-  );
-
-  processQueue();
 }
 
 /** Enqueue a playlist download. */
@@ -1002,30 +1046,36 @@ export async function enqueuePlaylistDownload(
   if (playlistId in state.cachedItems) return;
   if (state.downloadQueue.some((q) => q.itemId === playlistId)) return;
 
-  await ensureCoverArtAuth();
-  const playlist = await fetchPlaylistDetail(playlistId, { force: true });
-  if (!playlist?.entry?.length) return;
+  beginUserEnqueue();
+  try {
+    await ensureCoverArtAuth();
+    const playlist = await fetchPlaylistDetail(playlistId, { force: true });
+    if (!playlist?.entry?.length) return;
 
-  // Re-check after the awaits (see enqueueAlbumDownload) — avoid a duplicate row.
-  if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === playlistId)) return;
+    // Re-check after the awaits (see enqueueAlbumDownload) — avoid a duplicate row.
+    if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === playlistId)) return;
 
-  // Cover art keys off the playlist's `coverArt` value (see coverArtId.ts).
-  const playlistCover = coverArtForPlaylist(playlist);
-  await ensureCoverBeforeBinary(playlistCover, awaitCover);
-  void cacheSongCovers(playlist.entry ?? []);
+    // Cover art keys off the playlist's `coverArt` value (see coverArtId.ts).
+    const playlistCover = coverArtForPlaylist(playlist);
+    await ensureCoverBeforeBinary(playlistCover, awaitCover);
+    if (sessionEnded()) return;
+    void cacheSongCovers(playlist.entry ?? []);
 
-  musicCacheStore.getState().enqueue(
-    {
-      itemId: playlistId,
-      type: 'playlist',
-      name: playlist.name,
-      coverArtId: playlistCover,
-      totalSongs: playlist.entry.length,
-    },
-    playlist.entry,
-  );
+    musicCacheStore.getState().enqueue(
+      {
+        itemId: playlistId,
+        type: 'playlist',
+        name: playlist.name,
+        coverArtId: playlistCover,
+        totalSongs: playlist.entry.length,
+      },
+      playlist.entry,
+    );
 
-  processQueue();
+    processQueue();
+  } finally {
+    endUserEnqueue();
+  }
 }
 
 /**
@@ -1042,83 +1092,90 @@ export async function enqueueSongDownload(song: Child): Promise<void> {
   if (itemId in musicCacheStore.getState().cachedItems) return;
   if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === itemId)) return;
 
-  await ensureCoverArtAuth();
+  beginUserEnqueue();
+  try {
+    await ensureCoverArtAuth();
 
-  // Metadata-before-binary: ensure the song's PARENT ALBUM detail + the song's
-  // cover art are cached up front, so the album this song belongs to is fully
-  // available offline even if the binary is interrupted. Only fetch when the
-  // detail isn't already cached (mirrors the backfill's `missing` mode) — this
-  // avoids a redundant round-trip when the album was already downloaded or the
-  // song is being re-added. Best-effort. This is the download-side half of the
-  // "downloads carry their own metadata" invariant.
-  if (song.albumId) {
-    const db = getDb();
-    const parentHasDetail = db ? (await albumIdsWithSongs(db, [song.albumId])).has(song.albumId) : false;
-    if (!parentHasDetail) {
-      try {
-        await fetchAlbumDetail(song.albumId, { prefetchCovers: true });
-      } catch { /* best-effort — parent album detail is a bonus for the song */ }
+    // Metadata-before-binary: ensure the song's PARENT ALBUM detail + the song's
+    // cover art are cached up front, so the album this song belongs to is fully
+    // available offline even if the binary is interrupted. Only fetch when the
+    // detail isn't already cached (mirrors the backfill's `missing` mode) — this
+    // avoids a redundant round-trip when the album was already downloaded or the
+    // song is being re-added. Best-effort. This is the download-side half of the
+    // "downloads carry their own metadata" invariant.
+    if (song.albumId) {
+      const db = getDb();
+      const parentHasDetail = db ? (await albumIdsWithSongs(db, [song.albumId])).has(song.albumId) : false;
+      if (!parentHasDetail) {
+        try {
+          await fetchAlbumDetail(song.albumId, { prefetchCovers: true });
+        } catch { /* best-effort — parent album detail is a bonus for the song */ }
+      }
     }
-  }
-  // Both covers (its own and its album's) before the binary.
-  await cacheSongCovers([song]);
-  const songCover = (
-    await resolveDisplayImage(song, 600, { offline: offlineModeStore.getState().offlineMode })
-  ).coverArtId;
+    // Both covers (its own and its album's) before the binary.
+    await cacheSongCovers([song]);
+    const songCover = (
+      await resolveDisplayImage(song, 600, { offline: offlineModeStore.getState().offlineMode })
+    ).coverArtId;
 
-  const state = musicCacheStore.getState();
-  // If the underlying song is already fully cached, don't transfer bytes —
-  // just create the `song:` item + edge so it shows up in the browser, and
-  // refresh the promoted metadata with whatever the caller supplied. The real
-  // `Child` goes along, so the `cached_song_*` mirrors are rebuilt too.
-  if (song.id in state.cachedSongs && cachedFileMatchesSetting(state.cachedSongs[song.id], song)) {
-    const existing = state.cachedSongs[song.id];
-    // The cached row may point at a junk file (e.g. a Subsonic error document
-    // served with HTTP 200). Only short-circuit when the file on disk is usable
-    // audio; otherwise fall through and re-download so the bad file is replaced.
-    if (await isUsableAudioFile(resolveSongFile(existing).uri)) {
-      musicCacheStore.getState().upsertCachedSong(
-        { ...existing, ...promotedSongFieldsFromChild(song) },
-        song,
-      );
-      musicCacheStore.getState().upsertCachedItem(
-        {
-          itemId,
-          type: 'song',
-          name: song.title ?? existing.title,
-          artist: song.artist ?? existing.artist,
-          coverArtId: songCover,
-          expectedSongCount: 1,
-          parentAlbumId: song.albumId ?? existing.albumId,
-          lastSyncAt: Date.now(),
-          downloadedAt: Date.now(),
-          // Explicit individual-song download — a real holder.
-          derived: false,
-        },
-        [song.id],
-      );
-      insertCachedItemSong(itemId, 1, song.id);
-      registerTrackToItem(song.id, itemId);
-      return;
+    const state = musicCacheStore.getState();
+    // If the underlying song is already fully cached, don't transfer bytes —
+    // just create the `song:` item + edge so it shows up in the browser, and
+    // refresh the promoted metadata with whatever the caller supplied. The real
+    // `Child` goes along, so the `cached_song_*` mirrors are rebuilt too.
+    if (song.id in state.cachedSongs && cachedFileMatchesSetting(state.cachedSongs[song.id], song)) {
+      const existing = state.cachedSongs[song.id];
+      // The cached row may point at a junk file (e.g. a Subsonic error document
+      // served with HTTP 200). Only short-circuit when the file on disk is usable
+      // audio; otherwise fall through and re-download so the bad file is replaced.
+      if (await isUsableAudioFile(resolveSongFile(existing).uri)) {
+        if (sessionEnded()) return;
+        musicCacheStore.getState().upsertCachedSong(
+          { ...existing, ...promotedSongFieldsFromChild(song) },
+          song,
+        );
+        musicCacheStore.getState().upsertCachedItem(
+          {
+            itemId,
+            type: 'song',
+            name: song.title ?? existing.title,
+            artist: song.artist ?? existing.artist,
+            coverArtId: songCover,
+            expectedSongCount: 1,
+            parentAlbumId: song.albumId ?? existing.albumId,
+            lastSyncAt: Date.now(),
+            downloadedAt: Date.now(),
+            // Explicit individual-song download — a real holder.
+            derived: false,
+          },
+          [song.id],
+        );
+        insertCachedItemSong(itemId, 1, song.id);
+        registerTrackToItem(song.id, itemId);
+        return;
+      }
     }
+
+    if (sessionEnded()) return;
+    // Re-check after the awaits (see enqueueAlbumDownload) — avoid a duplicate row.
+    if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === itemId)) return;
+
+    musicCacheStore.getState().enqueue(
+      {
+        itemId,
+        type: 'song',
+        name: song.title ?? 'Unknown',
+        artist: song.artist,
+        coverArtId: songCover,
+        totalSongs: 1,
+      },
+      [song],
+    );
+
+    processQueue();
+  } finally {
+    endUserEnqueue();
   }
-
-  // Re-check after the awaits (see enqueueAlbumDownload) — avoid a duplicate row.
-  if (musicCacheStore.getState().downloadQueue.some((q) => q.itemId === itemId)) return;
-
-  musicCacheStore.getState().enqueue(
-    {
-      itemId,
-      type: 'song',
-      name: song.title ?? 'Unknown',
-      artist: song.artist,
-      coverArtId: songCover,
-      totalSongs: 1,
-    },
-    [song],
-  );
-
-  processQueue();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1691,6 +1748,7 @@ export async function retryDownload(queueId: string): Promise<void> {
   }
 
   processQueue();
+  requestDownloadKeepAlive();
 }
 
 /** Re-download an entire cached item with current settings. */
@@ -2231,6 +2289,7 @@ export function syncCachedItemTracks(
   );
 
   processQueue();
+  requestDownloadKeepAlive();
 }
 
 /**
@@ -2496,42 +2555,48 @@ export async function enqueueStarredSongsDownload(): Promise<void> {
   if (STARRED_SONGS_ITEM_ID in state.cachedItems) return;
   if (state.downloadQueue.some((q) => q.itemId === STARRED_SONGS_ITEM_ID)) return;
 
-  const db = getDb();
-  const songs = db ? (await listAllStarredSongs(db)).map(starredItemOf) : [];
-  if (songs.length === 0) return;
+  beginUserEnqueue();
+  try {
+    const db = getDb();
+    const songs = db ? (await listAllStarredSongs(db)).map(starredItemOf) : [];
+    if (songs.length === 0) return;
 
-  await ensureCoverArtAuth();
-  void cacheSongCovers(songs);
+    await ensureCoverArtAuth();
+    if (sessionEnded()) return;
+    void cacheSongCovers(songs);
 
-  // Ensure the parent-album detail of each favorited song is cached so the album
-  // a favorite belongs to is available offline. Throttled + fire-and-forget (a
-  // large favorites set can span many albums) so it caches alongside the audio
-  // rather than blocking the whole download on N getAlbum calls.
-  const parentAlbumIds = [
-    ...new Set(songs.map((s) => s.albumId).filter((id): id is string => !!id)),
-  ];
-  if (parentAlbumIds.length > 0) {
-    void runPool(
-      parentAlbumIds,
-      async (id) => {
-        await fetchAlbumDetail(id, { prefetchCovers: true });
+    // Ensure the parent-album detail of each favorited song is cached so the album
+    // a favorite belongs to is available offline. Throttled + fire-and-forget (a
+    // large favorites set can span many albums) so it caches alongside the audio
+    // rather than blocking the whole download on N getAlbum calls.
+    const parentAlbumIds = [
+      ...new Set(songs.map((s) => s.albumId).filter((id): id is string => !!id)),
+    ];
+    if (parentAlbumIds.length > 0) {
+      void runPool(
+        parentAlbumIds,
+        async (id) => {
+          await fetchAlbumDetail(id, { prefetchCovers: true });
+        },
+        { concurrency: 3 },
+      );
+    }
+
+    musicCacheStore.getState().enqueue(
+      {
+        itemId: STARRED_SONGS_ITEM_ID,
+        type: 'favorites',
+        name: 'Favorite Songs',
+        coverArtId: STARRED_COVER_ART_ID,
+        totalSongs: songs.length,
       },
-      { concurrency: 3 },
+      songs,
     );
+
+    processQueue();
+  } finally {
+    endUserEnqueue();
   }
-
-  musicCacheStore.getState().enqueue(
-    {
-      itemId: STARRED_SONGS_ITEM_ID,
-      type: 'favorites',
-      name: 'Favorite Songs',
-      coverArtId: STARRED_COVER_ART_ID,
-      totalSongs: songs.length,
-    },
-    songs,
-  );
-
-  processQueue();
 }
 
 /** Remove the starred-songs download and delete its cached files. */
@@ -2613,6 +2678,7 @@ storageLimitStore.subscribe((state, prev) => {
   if (settingsChanged || (prev.isStorageFull && !state.isStorageFull)) {
     if (!checkStorageLimit()) {
       processQueue();
+      requestDownloadKeepAlive();
     }
   }
 });

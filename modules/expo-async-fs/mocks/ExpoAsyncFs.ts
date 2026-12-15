@@ -9,3 +9,5 @@ export const deleteFileAsync = () => Promise.resolve(false);
 export const deleteDirectoryAsync = () => Promise.resolve(false);
 export const downloadFileAsyncWithProgress = () => Promise.resolve({ uri: '', bytes: 0 });
 export const addListener = () => ({ remove: () => {} });
+export const startDownloadKeepAlive = () => false;
+export const stopDownloadKeepAlive = () => false;

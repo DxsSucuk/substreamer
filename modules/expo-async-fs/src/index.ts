@@ -1,8 +1,22 @@
 import ExpoAsyncFsModule from './ExpoAsyncFsModule';
 
 import { type EventSubscription } from 'expo-modules-core';
+import { Platform } from 'react-native';
+
+import {
+  addBackgroundDownloadProgressListener,
+  consumeBackgroundDownload,
+} from './backgroundDownloader';
 
 export { type DownloadProgressEvent, type DirectoryEntry, type StatResult } from './ExpoAsyncFsModule';
+export {
+  backgroundDownloadCount,
+  primeBackgroundDownloads,
+  resetBackgroundDownloads,
+  setBackgroundDownloadFormat,
+  stopBackgroundDownloads,
+  type BackgroundDownloadRequest,
+} from './backgroundDownloader';
 
 /**
  * List directory contents asynchronously on a native background thread.
@@ -79,6 +93,8 @@ export function getDirectorySizeAsync(uri: string): Promise<number> {
  * Download a file on the native layer with progress events, sending
  * `headers` with the request.
  * Returns the destination URI and total bytes written.
+ * On iOS it runs on the background download session, so it continues while the app is
+ * suspended (see `backgroundDownloader.ts`).
  */
 export function downloadFileAsyncWithProgress(
   url: string,
@@ -86,6 +102,9 @@ export function downloadFileAsyncWithProgress(
   downloadId: string,
   headers: Record<string, string>,
 ): Promise<{ uri: string; bytes: number }> {
+  if (Platform.OS === 'ios') {
+    return consumeBackgroundDownload(url, destinationUri, downloadId, headers);
+  }
   return ExpoAsyncFsModule.downloadFileAsyncWithProgress(url, destinationUri, downloadId, headers);
 }
 
@@ -96,5 +115,25 @@ export function downloadFileAsyncWithProgress(
 export function addDownloadProgressListener(
   listener: (event: { downloadId: string; bytesWritten: number; totalBytes: number }) => void,
 ): EventSubscription {
+  if (Platform.OS === 'ios') return addBackgroundDownloadProgressListener(listener);
   return ExpoAsyncFsModule.addListener('onDownloadProgress', listener);
+}
+
+/**
+ * Android only: keep the process running while downloads are queued, as a user-initiated
+ * data transfer job (API 34+) or a dataSync foreground service (API 29-33), showing an
+ * ongoing notification with `title` and `body`. Call it while the app is visible; the
+ * system can refuse a start from the background. Repeating it while running only refreshes
+ * `estimatedBytes` (API 34+). Returns whether the keep-alive is running. A no-op returning
+ * false on iOS.
+ */
+export function startDownloadKeepAlive(title: string, body: string, estimatedBytes: number): boolean {
+  if (Platform.OS !== 'android') return false;
+  return ExpoAsyncFsModule.startDownloadKeepAlive(title, body, estimatedBytes);
+}
+
+/** Android only: end the keep-alive and remove its notification. A no-op returning false on iOS. */
+export function stopDownloadKeepAlive(): boolean {
+  if (Platform.OS !== 'android') return false;
+  return ExpoAsyncFsModule.stopDownloadKeepAlive();
 }

@@ -13,6 +13,8 @@ type FullLibraryDownloadPhase = 'preparing' | 'queueing' | null;
 
 interface FullLibraryDownloadState {
   active: boolean;
+  /** Identifies the current run, so a stopped run cannot act on a newer one. */
+  runId: number;
   phase: FullLibraryDownloadPhase;
   albumsTotal: number;
   albumsQueued: number;
@@ -48,7 +50,11 @@ export const fullLibraryDownloadStore = create<FullLibraryDownloadState>()((set)
   ...RUN_IDLE,
   error: null,
 
-  start: () => set({ ...RUN_IDLE, error: null, active: true, phase: 'preparing' }),
+  runId: 0,
+
+  start: () => set((s) => ({
+    ...RUN_IDLE, error: null, active: true, phase: 'preparing', runId: s.runId + 1,
+  })),
   setPhase: (phase) => set({ phase }),
   setTotals: (albumsTotal, playlistsTotal) => set({ albumsTotal, playlistsTotal }),
   incAlbum: () => set((s) => ({ albumsQueued: s.albumsQueued + 1 })),

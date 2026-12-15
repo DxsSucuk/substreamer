@@ -81,8 +81,13 @@ import {
 } from '../services/imageCacheService';
 import { migrationGateStore } from '../store/migrationGateStore';
 import { connectivityStore } from '../store/connectivityStore';
-import { deferredMusicCacheInit, getMusicCacheStats, initMusicCache } from '../services/musicCacheService';
-import { checkStorageLimit } from '../services/storageService';
+import {
+  deferredMusicCacheInit,
+  getMusicCacheStats,
+  initMusicCache,
+  resumeIfSpaceAvailable,
+} from '../services/musicCacheService';
+import { requestDownloadKeepAlive } from '../services/downloadKeepAliveService';
 import { initPlayer, removeNonDownloadedTracks, restorePersistedQueueAfterBoot } from '../services/playerService';
 import { refreshHeadlessMediaSnapshot } from '../services/headlessMediaService';
 import { flushPersistedQueue } from '../services/queuePersistenceService';
@@ -211,7 +216,7 @@ const originalHandler = (globalThis as any).ErrorUtils?.getGlobalHandler?.();
 // non-critical failure (image cache disk error, backup permission denied) cannot suppress
 // unrelated stages like storage checks, backup or sync recovery. Cancellation is checked
 // between stages so a logout during startup bails cleanly.
-async function runDeferredStartup(getCancelled: () => boolean): Promise<void> {
+export async function runDeferredStartup(getCancelled: () => boolean): Promise<void> {
   const stage = async (name: string, fn: () => Promise<void> | void) => {
     try {
       await fn();
@@ -243,7 +248,14 @@ async function runDeferredStartup(getCancelled: () => boolean): Promise<void> {
   });
   if (getCancelled()) return;
 
-  await stage('checkStorageLimit', () => { checkStorageLimit(); });
+  // Re-checks the storage limit and starts the download queue if there is room.
+  // deferredMusicCacheInit restarts it only after recovering a stalled item.
+  await stage('resumeIfSpaceAvailable', () => { resumeIfSpaceAvailable(); });
+  if (getCancelled()) return;
+
+  // A launch with queued downloads starts the Android keep-alive here: the foreground
+  // handler only fires on a change to 'active', which a launch may not report.
+  await stage('downloadKeepAlive', () => { requestDownloadKeepAlive(); });
   if (getCancelled()) return;
 
   // Auto-backup serializes the full scrobble history + writes files — pure,

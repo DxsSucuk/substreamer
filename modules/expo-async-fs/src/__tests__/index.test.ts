@@ -1,4 +1,10 @@
+import { Platform } from 'react-native';
+
 import ExpoAsyncFsModule from '../ExpoAsyncFsModule';
+import {
+  addBackgroundDownloadProgressListener,
+  consumeBackgroundDownload,
+} from '../backgroundDownloader';
 import {
   listDirectoryAsync,
   getDirectorySizeAsync,
@@ -6,8 +12,14 @@ import {
   existsAsync,
   downloadFileAsyncWithProgress,
   addDownloadProgressListener,
+  startDownloadKeepAlive,
+  stopDownloadKeepAlive,
 } from '../index';
 
+jest.mock('../backgroundDownloader', () => ({
+  addBackgroundDownloadProgressListener: jest.fn(),
+  consumeBackgroundDownload: jest.fn(),
+}));
 
 const mockModule = jest.mocked(ExpoAsyncFsModule);
 
@@ -91,6 +103,14 @@ describe('existsAsync', () => {
 });
 
 describe('downloadFileAsyncWithProgress', () => {
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('passes url, destinationUri, downloadId and headers to native', async () => {
     const expected = { uri: 'file:///dest/song.mp3', bytes: 5000 };
     mockModule.downloadFileAsyncWithProgress.mockResolvedValue(expected);
@@ -118,9 +138,39 @@ describe('downloadFileAsyncWithProgress', () => {
       downloadFileAsyncWithProgress('https://fail.com/x', 'file:///dest', 'dl-002', {}),
     ).rejects.toThrow('Network error');
   });
+
+  it('runs on the background download session on iOS', async () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const expected = { uri: 'file:///dest/song.mp3', bytes: 5000 };
+    jest.mocked(consumeBackgroundDownload).mockResolvedValue(expected);
+
+    const result = await downloadFileAsyncWithProgress(
+      'https://server.com/song.mp3',
+      'file:///dest/song.mp3',
+      'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
+    );
+
+    expect(consumeBackgroundDownload).toHaveBeenCalledWith(
+      'https://server.com/song.mp3',
+      'file:///dest/song.mp3',
+      'dl-001',
+      { 'User-Agent': 'TestAgent/1' },
+    );
+    expect(mockModule.downloadFileAsyncWithProgress).not.toHaveBeenCalled();
+    expect(result).toEqual(expected);
+  });
 });
 
 describe('addDownloadProgressListener', () => {
+  beforeEach(() => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('subscribes to onDownloadProgress events', () => {
     const listener = jest.fn();
     const mockSubscription = { remove: jest.fn() };
@@ -140,5 +190,54 @@ describe('addDownloadProgressListener', () => {
     subscription.remove();
 
     expect(mockRemove).toHaveBeenCalled();
+  });
+
+  it('listens to the background download session on iOS', () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+    const listener = jest.fn();
+    const mockSubscription = { remove: jest.fn() };
+    jest.mocked(addBackgroundDownloadProgressListener).mockReturnValue(mockSubscription);
+
+    expect(addDownloadProgressListener(listener)).toBe(mockSubscription);
+    expect(addBackgroundDownloadProgressListener).toHaveBeenCalledWith(listener);
+    expect(mockModule.addListener).not.toHaveBeenCalled();
+  });
+});
+
+describe('download keep-alive', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('starts natively on Android with the title, body and estimate', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.startDownloadKeepAlive.mockReturnValue(true);
+
+    expect(startDownloadKeepAlive('Title', 'Body', 52_920_000)).toBe(true);
+    expect(mockModule.startDownloadKeepAlive).toHaveBeenCalledWith('Title', 'Body', 52_920_000);
+  });
+
+  it('returns the native result of a start that failed', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.startDownloadKeepAlive.mockReturnValue(false);
+
+    expect(startDownloadKeepAlive('Title', 'Body', 0)).toBe(false);
+  });
+
+  it('stops natively on Android', () => {
+    jest.replaceProperty(Platform, 'OS', 'android');
+    mockModule.stopDownloadKeepAlive.mockReturnValue(true);
+
+    expect(stopDownloadKeepAlive()).toBe(true);
+    expect(mockModule.stopDownloadKeepAlive).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a no-op returning false on iOS', () => {
+    jest.replaceProperty(Platform, 'OS', 'ios');
+
+    expect(startDownloadKeepAlive('Title', 'Body', 1)).toBe(false);
+    expect(stopDownloadKeepAlive()).toBe(false);
+    expect(mockModule.startDownloadKeepAlive).not.toHaveBeenCalled();
+    expect(mockModule.stopDownloadKeepAlive).not.toHaveBeenCalled();
   });
 });

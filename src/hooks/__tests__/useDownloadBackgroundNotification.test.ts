@@ -37,9 +37,13 @@ jest.mock('../../store/musicCacheStore', () => {
   return { musicCacheStore: create(() => ({ downloadQueue: [] as { status: string }[] })) };
 });
 
+import { Platform } from 'react-native';
+
 import { resetNotificationPermissionRequestForTests } from '../../services/notificationPermissionService';
 import { musicCacheStore } from '../../store/musicCacheStore';
 import { useDownloadBackgroundNotification } from '../useDownloadBackgroundNotification';
+
+const mockPlatform = Platform as { OS: string };
 
 const setQueue = (...statuses: string[]) =>
   musicCacheStore.setState({
@@ -50,6 +54,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   appStateListener = null;
   mockAppState.current = 'active';
+  mockPlatform.OS = 'android';
   resetNotificationPermissionRequestForTests();
   setQueue();
 });
@@ -97,7 +102,8 @@ describe('useDownloadBackgroundNotification', () => {
     expect(mockRequestPermissions).toHaveBeenCalledTimes(1);
   });
 
-  it('only checks permission when going to the background, then posts', async () => {
+  it('only checks permission when going to the background, then posts on iOS', async () => {
+    mockPlatform.OS = 'ios';
     mockAppState.current = 'background';
     renderHook(() => useDownloadBackgroundNotification());
     setQueue('downloading');
@@ -107,7 +113,16 @@ describe('useDownloadBackgroundNotification', () => {
     expect(mockScheduleNotification).toHaveBeenCalledTimes(1);
   });
 
+  it('posts nothing on Android, where the download keep-alive shows its own notification', async () => {
+    setQueue('downloading');
+    renderHook(() => useDownloadBackgroundNotification());
+    await appStateListener!('background');
+    expect(mockGetPermissions).not.toHaveBeenCalled();
+    expect(mockScheduleNotification).not.toHaveBeenCalled();
+  });
+
   it('posts nothing without permission', async () => {
+    mockPlatform.OS = 'ios';
     mockGetPermissions.mockResolvedValueOnce({ granted: false });
     setQueue('downloading');
     renderHook(() => useDownloadBackgroundNotification());
@@ -123,6 +138,7 @@ describe('useDownloadBackgroundNotification', () => {
   });
 
   it('dismisses the notification on return to the foreground', async () => {
+    mockPlatform.OS = 'ios';
     setQueue('downloading');
     renderHook(() => useDownloadBackgroundNotification());
     await appStateListener!('background');

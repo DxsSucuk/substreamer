@@ -60,7 +60,7 @@ import { shareSettingsStore } from '../store/shareSettingsStore';
 import { STORAGE_LIMIT_MODES, storageLimitStore, type StorageLimitState } from '../store/storageLimitStore';
 import { THEME_PREFERENCES, themeStore, type ThemeState } from '../store/themeStore';
 import { MAX_BIT_RATES } from '../types/audio';
-import { checkLocationPermission } from './autoOfflineService';
+import { HOME_WIFI_SUPPORTED, checkLocationPermission } from './autoOfflineService';
 import { applyPlayerSettings, hasEqualizerPreset } from './playerService';
 
 /* ------------------------------------------------------------------ */
@@ -251,7 +251,11 @@ export const SETTINGS_STORES: readonly SettingsStoreSpec[] = [
       // Home Wi-Fi mode without location permission reads no SSID: it would go
       // offline on leaving Wi-Fi and never come back online.
       const mode = values.mode ?? autoOfflineStore.getState().mode;
-      if (values.enabled === true && mode === 'home-wifi' && !(await checkLocationPermission())) {
+      if (mode === 'home-wifi' && !HOME_WIFI_SUPPORTED) {
+        // This build reads no SSID at all. The networks are kept.
+        values.mode = 'wifi-only';
+        values.enabled = false;
+      } else if (values.enabled === true && mode === 'home-wifi' && !(await checkLocationPermission())) {
         values.enabled = false;
       }
       write(autoOfflineStore, values);
